@@ -1,7 +1,9 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -28,6 +30,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", a.health)
 	mux.HandleFunc("GET /api/meta", a.meta)
 	mux.HandleFunc("GET /api/plugins", a.listPlugins)
+	mux.HandleFunc("GET /api/plugins/export", a.exportPlugins)
 	mux.HandleFunc("GET /api/plugins/", a.pluginDetail)
 	mux.HandleFunc("GET /api/categories", a.categories)
 	mux.HandleFunc("GET /api/sources", a.sources)
@@ -182,4 +185,40 @@ func (a *API) pluginDetail(w http.ResponseWriter, r *http.Request) {
 	versions, _ := a.store.Versions(p.ID)
 	sourceTags, _ := a.store.PluginSources(p.ID)
 	jsonOut(w, 200, map[string]any{"plugin": p, "versions": versions, "source_tags": sourceTags})
+}
+
+// exportPlugins 流式导出全量插件摘要（NDJSON，支持 gzip），供客户端插件拉取并构建本地 Wiki 知识库
+func (a *API) exportPlugins(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	var out io.Writer = w
+	var gz *gzip.Writer
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		gz = gzip.NewWriter(w)
+		out = gz
+		defer gz.Close()
+	}
+	flusher, _ := w.(http.Flusher)
+	enc := json.NewEncoder(out)
+	n := 0
+	err := a.store.StreamExportPlugins(r.Context(), func(e model.ExportPlugin) error {
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+		n++
+		if n%500 == 0 {
+			if gz != nil {
+				_ = gz.Flush()
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		return nil
+	})
+	if err != nil && r.Context().Err() == nil {
+		log.Printf("export plugins: %v", err)
+	}
 }

@@ -6,8 +6,8 @@ var useState = React.useState, useEffect = React.useEffect, useRef = React.useRe
 var PANEL_ID = "blazehub";
 var PAGE_SIZE = 24;
 var CAT_NAMES = {
-  agi: "AGI 架构", ui: "UI 增强", usage: "用量计费", theme: "主题外观", model: "模型接入",
-  identity: "身份通信", session: "会话消息", memory: "记忆", tools: "工具能力", wsl: "WSL/Windows",
+  agi: "AGI 架构", ui: "UI 增强", tools: "工具与扩展", usage: "用量计费", theme: "主题外观", model: "模型接入",
+  identity: "身份通信", session: "会话消息", memory: "记忆", wsl: "WSL/Windows",
   browser: "浏览器/Web", vision: "视觉多模态", voice: "语音音频", dev: "开发", docs: "文档",
   fun: "趣味", git: "Git", market: "插件市场", skill: "技能", security: "安全", channel: "渠道",
   workflow: "工作流", integration: "集成", infrastructure: "基础设施", experimental: "实验性",
@@ -227,6 +227,16 @@ function MarketPage() {
   var selfShownRef = useRef("");
   var selfState = useState({ loading: true, data: null, busy: false, note: "", error: "" });
   var selfInfo = selfState[0], setSelfInfo = selfState[1];
+  var aiState = useState({ loading: true, data: null, error: "" });
+  var aiInfo = aiState[0], setAiInfo = aiState[1];
+  var aiBusyState = useState("");
+  var aiBusy = aiBusyState[0], setAiBusy = aiBusyState[1];
+  var aiQueryState = useState("");
+  var aiQuery = aiQueryState[0], setAiQuery = aiQueryState[1];
+  var aiRecState = useState({ loading: false, data: null, error: "", details: [] });
+  var aiRec = aiRecState[0], setAiRec = aiRecState[1];
+  var aiPollRef = useRef(null);
+  var aiKbShownRef = useRef("");
 
   function showToast(msg) {
     setToastMsg(msg);
@@ -317,12 +327,150 @@ function MarketPage() {
     }
   }
 
+  // ---------- AI 智能推荐：配置、本地知识库、请求模型 ----------
+  async function refreshAI() {
+    try {
+      var d = await api("/ai/config");
+      setAiInfo({ loading: false, data: d, error: "" });
+      var b = d && d.build;
+      if (b && b.running) {
+        aiKbShownRef.current = "running:" + String(b.startedAt || "");
+      } else if (b && b.finishedAt) {
+        var tag = "done:" + String(b.finishedAt) + ":" + String(b.error || "ok");
+        if (aiKbShownRef.current !== tag) {
+          if (aiKbShownRef.current && aiKbShownRef.current.indexOf("running:") === 0) {
+            if (b.error) showToast("知识库构建失败：" + b.error);
+            else showToast(b.message || "本地知识库构建完成");
+          }
+          aiKbShownRef.current = tag;
+        }
+      }
+    } catch (e) {
+      setAiInfo(function (prev) {
+        return { loading: false, data: prev && prev.data ? prev.data : null, error: (e && e.message) || "加载 AI 配置失败" };
+      });
+    }
+  }
+  function aiModels() {
+    var d = aiInfo && aiInfo.data;
+    return (d && Array.isArray(d.models)) ? d.models : [];
+  }
+  function pickDefaultModel(models) {
+    var d = aiInfo && aiInfo.data;
+    var def = d && d.default_model;
+    if (def) {
+      for (var i = 0; i < models.length; i++) {
+        if (models[i].provider === def.provider && models[i].id === def.model) return models[i];
+      }
+    }
+    return models[0] || null;
+  }
+  async function saveAIConfig(patch) {
+    setAiBusy("config");
+    try {
+      var res = await api("/ai/config", { method: "POST", body: JSON.stringify(patch) });
+      if (res && res.status) setAiInfo({ loading: false, data: res.status, error: "" });
+      if (res && res.ok === false) {
+        showToast(res.message || "保存 AI 配置失败");
+        return res;
+      }
+      var st = (res && res.status) || (aiInfo && aiInfo.data);
+      if (st && st.enabled && st.kb && !st.kb.ready && st.build && !st.build.running) {
+        startKbBuild();
+      }
+      return res;
+    } catch (e) {
+      showToast((e && e.message) || "保存 AI 配置失败");
+      return null;
+    } finally {
+      setAiBusy("");
+    }
+  }
+  function toggleAI() {
+    if (aiBusy) return;
+    var d = aiInfo && aiInfo.data;
+    if (!d) return;
+    if (d.enabled) {
+      saveAIConfig({ enabled: false });
+      return;
+    }
+    var models = aiModels();
+    if (!models.length) {
+      showToast((d && d.models_error) || "未找到已配置的模型，请先在 DSH「设置 → 模型」中配置");
+      refreshAI();
+      return;
+    }
+    var cur = null;
+    for (var i = 0; i < models.length; i++) {
+      if (models[i].provider === d.provider && models[i].id === d.model) { cur = models[i]; break; }
+    }
+    if (!cur) cur = pickDefaultModel(models);
+    saveAIConfig({ enabled: true, provider: cur.provider, model: cur.id });
+  }
+  function onPickModel(e) {
+    var val = e.target.value || "";
+    var idx = val.indexOf("::");
+    if (idx < 0) return;
+    var provider = val.slice(0, idx);
+    var model = val.slice(idx + 2);
+    var wasEnabled = !!(aiInfo && aiInfo.data && aiInfo.data.enabled);
+    saveAIConfig({ provider: provider, model: model }).then(function (res) {
+      if (res && res.ok && wasEnabled) setAiRec({ loading: false, data: null, error: "", details: [] });
+    });
+  }
+  async function startKbBuild() {
+    if (aiBusy === "build") return;
+    setAiBusy("build");
+    try {
+      var r = await api("/ai/kb/build", { method: "POST", body: "{}" });
+      if (r && r.started) showToast("开始构建本地知识库…");
+      else if (r && r.running) showToast("知识库正在构建中");
+      refreshAI();
+    } catch (e) {
+      showToast((e && e.message) || "启动知识库构建失败");
+    } finally {
+      setAiBusy("");
+    }
+  }
+  async function runRecommend() {
+    var q = aiQuery.trim();
+    if (!q) { showToast("先描述一下你想找什么样的插件"); return; }
+    if (aiRec.loading) return;
+    setAiRec({ loading: true, data: null, error: "", details: [] });
+    try {
+      var r = await api("/ai/recommend", { method: "POST", body: JSON.stringify({ query: q }) });
+      if (r && r.ok) {
+        setAiRec({ loading: false, data: r, error: r.message || "", details: [] });
+      } else {
+        setAiRec({ loading: false, data: null, error: (r && r.message) || "推荐失败", details: (r && r.details) || [] });
+      }
+    } catch (e) {
+      setAiRec({ loading: false, data: null, error: (e && e.message) || "推荐失败", details: [] });
+    }
+  }
+
   useEffect(function () {
     refreshStatus(false);
     refreshInstalled();
     refreshSelf();
     loadCats();
     loadSources();
+    refreshAI();
+  }, []);
+
+  var aiRunning = !!(aiInfo.data && aiInfo.data.build && aiInfo.data.build.running);
+  useEffect(function () {
+    if (!aiRunning) {
+      if (aiPollRef.current) { clearInterval(aiPollRef.current); aiPollRef.current = null; }
+      return;
+    }
+    if (!aiPollRef.current) {
+      aiPollRef.current = setInterval(function () { refreshAI(); }, 900);
+    }
+    return function () {};
+  }, [aiRunning]);
+  useEffect(function () {
+    return function () { if (aiPollRef.current) clearInterval(aiPollRef.current); };
   }, []);
 
   useEffect(function () {
@@ -389,6 +537,7 @@ function MarketPage() {
   }
 
   useEffect(function () {
+    if (tab === "ai") return;
     loadList(1, false);
   }, [tab, debouncedQuery, category, source, status.bound]);
 
@@ -615,15 +764,20 @@ function MarketPage() {
     return h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 20 } },
       h("div", { style: { display: "flex", gap: 6, background: C.bg, padding: 3, borderRadius: 999, border: "1px solid " + C.border } },
         tabBtn("all", "全部插件"),
-        tabBtn("fav", "我的收藏", favCount)
+        tabBtn("fav", "我的收藏", favCount),
+        tabBtn("ai", "✦ AI 推荐")
       ),
-      h("input", {
-        className: "bh-input", type: "search", value: query, placeholder: tab === "fav" ? "搜索我的收藏…" : "搜索插件名称、作者、描述…",
-        onChange: function (e) { setQuery(e.target.value); },
-        style: { flex: "1 1 220px", maxWidth: 380, padding: "8px 12px", borderRadius: 10, border: "1px solid " + C.border, background: C.bg, color: C.text, fontSize: 13, fontFamily: "inherit" }
-      }),
+      tab !== "ai"
+        ? h("input", {
+            className: "bh-input", type: "search", value: query, placeholder: tab === "fav" ? "搜索我的收藏…" : "搜索插件名称、作者、描述…",
+            onChange: function (e) { setQuery(e.target.value); },
+            style: { flex: "1 1 220px", maxWidth: 380, padding: "8px 12px", borderRadius: 10, border: "1px solid " + C.border, background: C.bg, color: C.text, fontSize: 13, fontFamily: "inherit" }
+          })
+        : h("span", { style: { flex: "1 1 200px", fontSize: 12.5, color: C.dim } }, "描述你的需求，由本地已配置的模型结合本地 Wiki 知识库推荐 Top 10 插件"),
       h("span", { style: { marginLeft: "auto", fontSize: 12.5, color: C.dim, whiteSpace: "nowrap" } },
-        loading ? "加载中…" : (total > 0 ? "共 " + fmtNum(total) + " 个" : "")
+        tab === "ai"
+          ? ((aiInfo.data && aiInfo.data.kb && aiInfo.data.kb.ready) ? "本地知识库 " + fmtNum(aiInfo.data.kb.count) + " 个插件" : "")
+          : (loading ? "加载中…" : (total > 0 ? "共 " + fmtNum(total) + " 个" : ""))
       )
     );
   }
@@ -749,6 +903,239 @@ function MarketPage() {
           style: { padding: "8px 20px", borderRadius: 10, border: "1px solid " + C.border, background: C.bg, color: C.text, fontSize: 13 }
         }, loadingMore ? "加载中…" : "加载更多")
       ) : null
+    );
+  }
+
+  function renderRecCard(it, i) {
+    var p = { key: it.key, title: it.title, name: it.name, owner: it.owner, npm: it.npm, category: it.category, stars: it.stars, downloads: it.downloads };
+    var inst = isInstalled(p);
+    var isFav = !!favs[it.key];
+    var busyFav = busyKey === it.key;
+    var rank = i + 1;
+    var rankBg = rank === 1 ? "linear-gradient(135deg,#ffb347,#ff7a18)"
+      : rank === 2 ? "linear-gradient(135deg,#b8c4d6,#8b98ae)"
+        : rank === 3 ? "linear-gradient(135deg,#e0a478,#b8734a)" : C.bg3;
+    return h("div", { key: it.key, style: { marginTop: 10, padding: "13px 14px", borderRadius: 14, border: "1px solid " + C.border, background: C.bg } },
+      h("div", { style: { display: "flex", alignItems: "flex-start", gap: 10 } },
+        h("div", { style: { width: 28, height: 28, borderRadius: 9, background: rankBg, color: rank <= 3 ? "#fff" : C.sub, fontWeight: 750, fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" } }, "#" + rank),
+        h("div", { style: { flex: 1, minWidth: 0 } },
+          h("div", { style: { display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" } },
+            h("button", {
+              type: "button", className: "bh-link-btn", title: it.key,
+              onClick: function () { openDetail(p); },
+              style: { fontSize: 14.5, fontWeight: 700, whiteSpace: "normal", overflow: "visible", textOverflow: "clip", wordBreak: "break-word" }
+            }, it.title || it.name || it.key),
+            inst ? h(Badge, { bg: "rgba(77,107,254,.15)", color: C.brand }, "已安装") : null,
+            it.featured ? h(Badge, { bg: "rgba(232,163,61,.18)", color: C.warn }, "精选") : null,
+            it.has_artifact ? h(Badge, { bg: "rgba(43,182,115,.16)", color: C.ok }, "已镜像") : null
+          ),
+          h("div", { style: { display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", marginTop: 4, fontSize: 11.5, color: C.dim } },
+            it.owner ? h("span", null, "by " + it.owner) : null,
+            it.category ? h("span", null, catName(it.category)) : null,
+            h("span", null, "★ " + fmtNum(it.stars || 0)),
+            h("span", null, "下载 " + fmtNum(it.downloads || 0)),
+            it.latest_version ? h("span", { style: { fontFamily: MONO } }, "v" + it.latest_version) : null
+          )
+        )
+      ),
+      h("div", { style: { marginTop: 9, padding: "8px 10px", borderRadius: 10, background: "rgba(77,107,254,.08)", border: "1px solid rgba(77,107,254,.22)", fontSize: 12.5, lineHeight: 1.65, color: C.text } },
+        h("span", { style: { color: C.brand, fontWeight: 650, marginRight: 6 } }, "✦ AI 推荐理由"), it.reason
+      ),
+      it.description ? h("div", { style: { marginTop: 8, fontSize: 12, color: C.sub, lineHeight: 1.6, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, it.description) : null,
+      h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 10, flexWrap: "wrap" } },
+        h("span", { style: { fontSize: 11.5, color: C.dim, fontFamily: MONO, flex: "1 1 120px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: it.key }, it.key),
+        h("button", {
+          type: "button", className: "bh-btn", disabled: busyFav,
+          onClick: function () { toggleFav(p); },
+          style: { fontSize: 12, padding: "5px 10px", borderRadius: 9, border: "1px solid " + (isFav ? C.warn : C.border), background: isFav ? "rgba(232,163,61,.14)" : "transparent", color: isFav ? C.warn : C.text, cursor: "pointer", whiteSpace: "nowrap" }
+        }, busyFav ? "…" : (isFav ? "★ 已收藏" : "☆ 收藏")),
+        h("button", {
+          type: "button", className: "bh-btn",
+          onClick: function () { openDetail(p); },
+          style: { fontSize: 12, padding: "5px 12px", borderRadius: 9, border: "1px solid " + C.brand, background: C.brand, color: "#fff", cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" }
+        }, "详情 / 安装")
+      )
+    );
+  }
+
+  function renderRecommendResult() {
+    if (aiRec.loading) {
+      var curModel = (aiInfo.data && aiInfo.data.model) || "";
+      return h("div", { style: { marginTop: 14, padding: "12px 14px", borderRadius: 12, border: "1px solid rgba(77,107,254,.35)", background: "rgba(77,107,254,.08)", display: "flex", alignItems: "center", gap: 9, fontSize: 12.5, color: C.text } },
+        h("span", { className: "bh-spin" }),
+        h("span", null, "正在检索本地知识库并请求模型推荐" + (curModel ? "（" + curModel + "）" : "") + "，通常需要几秒到几十秒…")
+      );
+    }
+    if (aiRec.error) {
+      return h("div", { style: { marginTop: 14, padding: "12px 14px", borderRadius: 12, border: "1px solid rgba(229,72,77,.42)", background: "rgba(229,72,77,.10)", color: C.err, fontSize: 12.5, lineHeight: 1.65 } },
+        h("div", null, aiRec.error),
+        aiRec.details && aiRec.details.length ? h("div", { style: { marginTop: 8, padding: "8px 10px", borderRadius: 9, background: C.bg, border: "1px solid " + C.border, color: C.sub, fontFamily: MONO, fontSize: 11.5, whiteSpace: "pre-wrap", wordBreak: "break-word" } },
+          aiRec.details.map(function (line, i) { return h("div", { key: i }, line); })
+        ) : null,
+        h("button", { type: "button", className: "bh-btn", onClick: runRecommend, style: { marginTop: 10, padding: "6px 13px", borderRadius: 9, border: "1px solid " + C.border, background: "transparent", color: C.text, cursor: "pointer", fontSize: 12.5 } }, "重试")
+      );
+    }
+    var data = aiRec.data;
+    if (!data) return null;
+    var items = data.items || [];
+    if (!items.length) {
+      return h("div", { style: { marginTop: 14, padding: "14px", borderRadius: 12, border: "1px dashed " + C.border, color: C.sub, fontSize: 12.5, textAlign: "center" } }, data.message || "没有找到合适的插件，换个描述再试");
+    }
+    return h("div", { style: { marginTop: 16 } },
+      h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 2 } },
+        h("span", { style: { fontSize: 13.5, fontWeight: 700 } }, "为你推荐 Top " + items.length),
+        h("span", { style: { fontSize: 11.5, color: C.dim } },
+          "本地知识库候选 " + (data.candidates || 0) + " 个 · 模型 " + (data.model || "") + " · 耗时 " + ((data.elapsed_ms || 0) / 1000).toFixed(1) + "s"
+        )
+      ),
+      items.map(function (it, i) { return renderRecCard(it, i); })
+    );
+  }
+
+  function renderAIPanel() {
+    if (aiInfo.loading && !aiInfo.data) {
+      return h("div", { style: { marginTop: 24, textAlign: "center", color: C.dim, fontSize: 13, padding: "40px 0" } }, "正在读取 DSH 模型配置…");
+    }
+    if (aiInfo.error && !aiInfo.data) {
+      return h("div", { style: { marginTop: 24, textAlign: "center", color: C.err, fontSize: 13, padding: "32px 16px", border: "1px solid " + C.border, borderRadius: 14 } },
+        h("div", null, "加载 AI 推荐配置失败：" + aiInfo.error),
+        h("button", { type: "button", className: "bh-btn", onClick: refreshAI, style: { marginTop: 10, padding: "6px 14px", borderRadius: 9, border: "1px solid " + C.border, background: "transparent", color: C.text, cursor: "pointer" } }, "重试")
+      );
+    }
+    var d = aiInfo.data || {};
+    var kb = d.kb || {};
+    var build = d.build || {};
+    var models = Array.isArray(d.models) ? d.models : [];
+    var enabled = !!d.enabled;
+    var saving = aiBusy === "config";
+    var building = !!build.running;
+    var selVal = (d.provider && d.model) ? (d.provider + "::" + d.model) : "";
+    var kbSize = kb.bytes ? (kb.bytes >= 1048576 ? (kb.bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(kb.bytes / 1024)) + " KB") : "";
+    var buildPct = build.total > 0 ? Math.min(100, Math.round((build.done / build.total) * 100)) : 0;
+    var cardStyle = { marginTop: 14, padding: "16px 18px", borderRadius: 16, border: "1px solid " + C.border, background: C.bg };
+
+    var toggle = h("button", {
+      type: "button", role: "switch", "aria-checked": enabled ? "true" : "false", "aria-label": "启用 AI 智能推荐",
+      disabled: saving, onClick: toggleAI,
+      title: enabled ? "关闭 AI 智能推荐" : "开启 AI 智能推荐",
+      style: { width: 40, height: 23, borderRadius: 999, border: "none", padding: 0, position: "relative", flex: "none", cursor: saving ? "default" : "pointer", background: enabled ? C.brand : "var(--dsw-alias-border-l3, rgba(127,127,127,.45))", opacity: saving ? 0.65 : 1, transition: "background .15s" }
+    }, h("span", { style: { position: "absolute", top: 2.5, left: enabled ? 19 : 2.5, width: 18, height: 18, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.35)", transition: "left .15s" } }));
+
+    var modelRow = h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 14 } },
+      h("span", { style: { fontSize: 12.5, color: C.sub, fontWeight: 600, flex: "none" } }, "模型"),
+      models.length
+        ? h("select", {
+            value: selVal, onChange: onPickModel, disabled: saving, "aria-label": "选择本地已配置的模型",
+            style: { flex: "1 1 260px", maxWidth: 460, padding: "8px 10px", borderRadius: 10, border: "1px solid " + C.border, background: C.bg3, color: C.text, fontSize: 13, fontFamily: "inherit", outline: "none", cursor: saving ? "default" : "pointer" }
+          },
+          h("option", { value: "" }, "请选择本地已配置的模型"),
+          models.map(function (m) {
+            var label = (m.provider_name && m.provider_name !== m.id ? m.provider_name + " · " : m.provider + " · ") + (m.name && m.name !== m.id ? m.name + "（" + m.id + "）" : m.id);
+            return h("option", { key: m.provider + "::" + m.id, value: m.provider + "::" + m.id }, label);
+          })
+        )
+        : h("span", { style: { fontSize: 12.5, color: C.warn, flex: "1 1 240px", lineHeight: 1.6 } }, (d.models_error || "未找到本地已配置的模型") + "。请到 DSH「设置 → 模型」中配置并启用模型后点右侧刷新。"),
+      h("button", { type: "button", className: "bh-btn", onClick: refreshAI, title: "重新读取 DSH 模型配置", style: { fontSize: 12, padding: "6px 12px", borderRadius: 9, border: "1px solid " + C.border, background: "transparent", color: C.sub, cursor: "pointer", flex: "none" } }, "刷新模型")
+    );
+
+    var warnLine = d.model_error && enabled ? h("div", { style: { marginTop: 10, fontSize: 12, color: C.warn, lineHeight: 1.6 } }, "提示：" + d.model_error) : null;
+
+    var kbBlock;
+    if (building) {
+      kbBlock = h("div", null,
+        h("div", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: C.text, fontWeight: 600, flexWrap: "wrap" } },
+          h("span", { className: "bh-spin" }),
+          h("span", null, (build.phase ? build.phase + " · " : "") + (build.message || "正在构建本地知识库…")),
+          build.total > 0 ? h("span", { style: { fontSize: 11.5, color: C.dim, fontWeight: 500 } }, build.done + " / " + build.total + (buildPct ? "（" + buildPct + "%）" : "")) : null
+        ),
+        h("div", { style: { marginTop: 8, height: 6, borderRadius: 999, background: C.bg3, overflow: "hidden" } },
+          h("div", { style: { height: "100%", width: (buildPct > 0 ? buildPct : 12) + "%", background: C.brand, borderRadius: 999, transition: "width .25s" } })
+        ),
+        h("div", { style: { marginTop: 6, fontSize: 11.5, color: C.dim, lineHeight: 1.6 } }, "正在拉取全部插件到本地，生成 Wiki 分类页面与检索索引；构建在 DSH Host 中后台进行，离开面板也会继续。")
+      );
+    } else if (kb.ready) {
+      var built = kb.built_at ? new Date(kb.built_at).toLocaleString("zh-CN") : "";
+      kbBlock = h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+        h("div", { style: { flex: "1 1 260px", minWidth: 0 } },
+          h("div", { style: { fontSize: 12.5, color: C.text, fontWeight: 600 } }, "本地知识库已就绪：" + fmtNum(kb.count) + " 个插件" + (kbSize ? " · " + kbSize : "")),
+          h("div", { style: { fontSize: 11.5, color: C.dim, marginTop: 3, lineHeight: 1.6, wordBreak: "break-all" } }, "构建于 " + built + (kb.path ? " · 目录：" + kb.path : ""))
+        ),
+        h("button", {
+          type: "button", className: "bh-btn", disabled: !enabled || saving || building, onClick: startKbBuild,
+          title: enabled ? "重新拉取全部插件并重建知识库" : "开启 AI 智能推荐后可重建",
+          style: { fontSize: 12.5, padding: "7px 13px", borderRadius: 9, border: "1px solid " + C.border, background: "transparent", color: enabled ? C.text : C.dim, cursor: enabled ? "pointer" : "default", flex: "none" }
+        }, "重新构建")
+      );
+    } else {
+      kbBlock = h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+        h("div", { style: { flex: "1 1 260px", fontSize: 12.5, color: C.sub, lineHeight: 1.6 } },
+          build.error ? h("span", { style: { color: C.err } }, "上次构建失败：" + build.error) : "尚未构建本地知识库。开启后会拉取全部插件并在本地生成 Wiki 知识库（约需几十秒）。"
+        ),
+        h("button", {
+          type: "button", className: "bh-mbtn", disabled: !enabled || saving || building, onClick: startKbBuild,
+          style: { fontSize: 12.5, padding: "8px 15px", borderRadius: 10, opacity: (!enabled || saving || building) ? 0.55 : 1, cursor: (!enabled || saving || building) ? "default" : "pointer", flex: "none" }
+        }, "构建本地知识库")
+      );
+    }
+
+    var recBlock = null;
+    if (enabled) {
+      recBlock = h("div", { style: cardStyle },
+        h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" } },
+          h("span", { style: { fontSize: 14, fontWeight: 700 } }, "告诉 AI 你想要什么插件"),
+          h("span", { style: { fontSize: 11.5, color: C.dim } }, "基于本地知识库检索 + 当前模型推荐 Top 10")
+        ),
+        h("textarea", {
+          className: "bh-input", value: aiQuery, rows: 2, maxLength: 500,
+          placeholder: "例如：想要一个帮我记住项目偏好和决策的插件；或者让 DSH 界面更好看的主题；或者能定时提醒我写日报的工具…",
+          onChange: function (e) { setAiQuery(e.target.value); },
+          onKeyDown: function (e) { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); runRecommend(); } },
+          disabled: aiRec.loading,
+          style: { width: "100%", resize: "vertical", minHeight: 64, padding: "10px 12px", borderRadius: 12, border: "1px solid " + C.border, background: C.bg3, color: C.text, fontSize: 13.5, lineHeight: 1.6, fontFamily: "inherit", boxSizing: "border-box" }
+        }),
+        h("div", { style: { display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" } },
+          h("button", {
+            type: "button", className: "bh-mbtn",
+            disabled: aiRec.loading || !aiQuery.trim() || !kb.ready,
+            onClick: runRecommend,
+            style: { display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13, padding: "9px 16px", borderRadius: 10, opacity: (aiRec.loading || !aiQuery.trim() || !kb.ready) ? 0.55 : 1, cursor: (aiRec.loading || !aiQuery.trim() || !kb.ready) ? "default" : "pointer" }
+          },
+            aiRec.loading ? h("span", { className: "bh-spin", style: { borderColor: "#fff", borderTopColor: "transparent", borderWidth: 2, borderStyle: "solid" } }) : null,
+            aiRec.loading ? "正在推荐…" : "✦ 推荐 Top 10"
+          ),
+          h("span", { style: { fontSize: 11.5, color: C.dim } }, !kb.ready ? "请等待本地知识库构建完成" : "Ctrl/⌘ + Enter 快速发送"),
+          h("span", { style: { marginLeft: "auto", fontSize: 11.5, color: C.dim } }, String(aiQuery.length) + "/500")
+        ),
+        renderRecommendResult()
+      );
+    }
+
+    return h("div", null,
+      h("div", { style: cardStyle },
+        h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+          h("div", { style: { flex: "1 1 260px", minWidth: 0 } },
+            h("div", { style: { fontSize: 14.5, fontWeight: 700, display: "flex", alignItems: "center", gap: 7 } },
+              h("span", null, "✦ AI 智能推荐"),
+              enabled ? h(Badge, { bg: "rgba(43,182,115,.15)", color: C.ok }, "已开启") : h(Badge, null, "未开启")
+            ),
+            h("div", { style: { fontSize: 12.5, color: C.sub, lineHeight: 1.65, marginTop: 4 } },
+              "开启后选择一个本地已配置的模型，把 BlazeHub 全部插件拉取到本地生成 Wiki 知识库，再由模型结合知识库为你的需求推荐 Top 10 插件。模型 Token 消耗由你本地的模型配置承担。"
+            )
+          ),
+          h("div", { style: { display: "flex", alignItems: "center", gap: 8, flex: "none" } },
+            h("span", { style: { fontSize: 12.5, color: C.sub, fontWeight: 600 } }, enabled ? "已开启" : "已关闭"),
+            toggle
+          )
+        ),
+        modelRow,
+        warnLine,
+        h("div", { style: { height: 1, background: C.border, margin: "14px 0 12px" } }),
+        h("div", { style: { fontSize: 12, fontWeight: 650, color: C.dim, marginBottom: 8, letterSpacing: .3 } }, "本地 Wiki 知识库"),
+        kbBlock
+      ),
+      !enabled ? h("div", { style: Object.assign({}, cardStyle, { color: C.dim, fontSize: 12.5, lineHeight: 1.7, textAlign: "center", borderStyle: "dashed" }) },
+        "打开上方开关并选择本地模型后，这里会出现 AI 推荐输入框；若已有本地知识库会直接复用，无需重复构建。"
+      ) : recBlock
     );
   }
 
@@ -906,7 +1293,7 @@ function MarketPage() {
       renderUnbound(),
       renderToolbar(),
       renderFilters(),
-      renderList(),
+      tab === "ai" ? renderAIPanel() : renderList(),
       toastMsg ? h("div", { style: { position: "sticky", bottom: 14, marginTop: 16, display: "flex", justifyContent: "center", pointerEvents: "none" } },
         h("div", { style: { pointerEvents: "auto", padding: "8px 16px", borderRadius: 999, background: "rgba(20,20,28,.92)", color: "#fff", fontSize: 12.5, boxShadow: "0 6px 22px rgba(0,0,0,.28)" } }, toastMsg)
       ) : null

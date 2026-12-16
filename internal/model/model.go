@@ -143,3 +143,27 @@ type User struct {
 
 // Deadline 帮助类型推导
 var _ = time.Now
+
+// ExportPlugin 提供给客户端「本地 Wiki 知识库」构建使用的插件摘要（/api/plugins/export NDJSON）
+type ExportPlugin struct {
+	Key           string `json:"key"`
+	Name          string `json:"name,omitempty"`
+	Title         string `json:"title,omitempty"`
+	TitleEn       string `json:"title_en,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	Category      string `json:"category,omitempty"`
+	Categories    string `json:"categories,omitempty"`
+	Tags          string `json:"tags,omitempty"`
+	Description   string `json:"description,omitempty"`
+	DescriptionEn string `json:"description_en,omitempty"`
+	Capabilities  string `json:"capabilities,omitempty"`
+	NPM           string `json:"npm,omitempty"`
+	RepoURL       string `json:"repo_url,omitempty"`
+	InstallHint   string `json:"install_hint,omitempty"`
+	Stars         int    `json:"stars"`
+	Downloads     int64  `json:"downloads"`
+	Featured      bool   `json:"featured,omitempty"`
+	HasArtifact   bool   `json:"has_artifact,omitempty"`
+	LatestVersion string `json:"latest_version,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+}

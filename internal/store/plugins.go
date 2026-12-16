@@ -1,10 +1,12 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"blazehub/internal/config"
 	"blazehub/internal/model"
@@ -728,4 +730,50 @@ func nullTime(t *time.Time) any {
 		return nil
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+// StreamExportPlugins 流式导出所有上架且有来源关联的插件摘要（用于客户端构建本地 Wiki 知识库）
+func (s *Store) StreamExportPlugins(ctx context.Context, fn func(model.ExportPlugin) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.plug_key,p.name,p.title,p.title_en,p.owner,p.category,p.categories,p.tags,
+		p.description,p.description_en,p.capabilities,p.npm,p.repo_url,p.install_hint,
+		p.stars,p.downloads,p.featured,
+		EXISTS(SELECT 1 FROM versions v WHERE v.plugin_id=p.id AND v.artifact_ok=1),
+		COALESCE((SELECT v.ver FROM versions v WHERE v.plugin_id=p.id ORDER BY v.is_pre ASC, v.id DESC LIMIT 1), ''),
+		p.synced_at
+		FROM plugins p
+		WHERE p.published=1 AND p.id IN (SELECT plugin_id FROM plugin_sources)
+		ORDER BY p.id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	truncDesc := func(s string, max int) string {
+		s = strings.TrimSpace(strings.ReplaceAll(s, "\r", " "))
+		if utf8.RuneCountInString(s) <= max {
+			return s
+		}
+		r := []rune(s)
+		return string(r[:max])
+	}
+	for rows.Next() {
+		var e model.ExportPlugin
+		var featured, hasArt int
+		var desc, descEn, synced string
+		if err := rows.Scan(&e.Key, &e.Name, &e.Title, &e.TitleEn, &e.Owner, &e.Category, &e.Categories, &e.Tags,
+			&desc, &descEn, &e.Capabilities, &e.NPM, &e.RepoURL, &e.InstallHint,
+			&e.Stars, &e.Downloads, &featured, &hasArt, &e.LatestVersion, &synced); err != nil {
+			return err
+		}
+		e.Description = truncDesc(desc, 600)
+		e.DescriptionEn = truncDesc(descEn, 400)
+		e.Featured = featured == 1
+		e.HasArtifact = hasArt == 1
+		if t, err := time.Parse(time.RFC3339, synced); err == nil {
+			e.UpdatedAt = t.UTC().Format("2006-01-02")
+		}
+		if err := fn(e); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

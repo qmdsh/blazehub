@@ -13,6 +13,7 @@
 | 详情走我的 | 独立网站 `/detail.html`，图标/截图经本站 `/api/media` 缓存，浏览器不碰源站 |
 | 按数据源切换 | 首页顶部「数据源」菜单列出各源及插件数，点击只看该源；详情页显示来源标签并可反查 |
 | 安装走我的 | 制品（npm tarball / GitHub 归档）镜像到本地，`/api/install/:key` 生成脚本，从本站下载 |
+| AI 智能推荐 | 市场插件面板「✦ AI 推荐」：打开开关并选一个本地已配置的模型，把全量插件拉成本地 Wiki 知识库，按自然语言需求推荐 Top 10 |
 
 技术栈：Go 1.24 + MySQL（`go-sql-driver/mysql`）+ 无构建的原生 HTML/CSS/JS。
 
@@ -224,10 +225,21 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 - `GET /blazehub/self`：市场插件自身版本自检——读取当前已安装版本、请求站点 `/plugin/version.json` 对比，返回 `{ current, latest, has_update, url, installed, can_update, error, last_update }`
 - `POST /blazehub/self-update`：更新市场插件自身——先返回 `{ ok: true, started: true, from, to }`，随后在后台 `removeBundle('blazehub-client')` + `installBundle(新版 tgz)`（tarball 来源不走 `updateBundle`），结果写入 `$DSH_HOME/blazehub/self-update.json`；无更新时返回 `{ ok: false, error: 'up_to_date' }`
 - `POST /blazehub/self-update/ack`：标记已展示更新结果（避免每次打开面板重复提示）
+- `GET /blazehub/ai/config`：AI 智能推荐状态——开关、已选模型、本机可用模型列表（来自 DSH `ctx.llm.listProviders()/listModels()`，只保留支持文本输入的模型，最多 300 个）、默认模型（`agentDefaultModel.currentSelection()`）、本地知识库状态与构建进度
+- `POST /blazehub/ai/config { enabled?, provider?, model? }`：开关与模型选择（写入 `$DSH_HOME/blazehub/ai.json`，0600）；开启时校验所选模型当前可用，否则返回 `model_invalid` / `no_model` / `llm_unavailable`
+- `POST /blazehub/ai/kb/build`：后台构建本地知识库并立即返回 `{ ok: true, started: true }`（重复调用返回 `running: true`）；构建从本站 `GET /api/plugins/export` 流式拉取全量插件，生成 `$DSH_HOME/blazehub/wiki/`（`plugins.jsonl`、`categories/<分类>.md`、`index.md`、`meta.json`），先写临时目录再整体替换，进度通过 `/blazehub/ai/config` 轮询
+- `POST /blazehub/ai/recommend { query }`：用本地知识库做关键词/分类检索出候选（最多 60 个），交给所选模型（`ctx.llm.stream`，`maxTokens` 约 1500）只从候选中选出最多 10 个并给出一句话推荐理由；返回 `{ ok, items: [{ key, title, name, owner, category, stars, downloads, has_artifact, featured, npm, description, latest_version, reason }], provider, model, candidates, elapsed_ms, message }`；失败返回中文 `message` 与 `details`（错误代码、模型/提供方、原始输出等）
+
+### AI 智能推荐说明
+
+- 默认关闭；开启只是保存开关与所选模型，不会自动调用模型。知识库构建只下载本站插件元数据（约 30 MB），不消耗模型额度；只有点击「✦ 推荐 Top 10」才会调用一次所选本地模型（单次最多约 1500 输出 token）。
+- 每个插件只保存精简元数据（key、名称、作者、分类、标签、中英文描述截断到约 600/400 字、能力、仓库、安装提示、星星/下载、是否精选/已镜像、最新版本），按分类生成 Markdown Wiki 页，可直接查看和检索，不抓取插件源码。
+- 推荐时先按关键词+分类同义词+热度离线打分检索出候选，再把带编号的候选列表交给模型挑选并给出理由；模型输出经容错解析，只接受候选列表内的编号，避免推荐不存在的插件。
+- 涉及文件：`$DSH_HOME/blazehub/ai.json`（`{enabled, provider, model}`）；`$DSH_HOME/blazehub/wiki/`（知识库，可随时重新构建）。
 
 ## API
 
-公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
+公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/plugins/export`（全量已发布插件精简元数据，NDJSON 流式输出，`Accept-Encoding: gzip` 时压缩，供 AI 知识库拉取）、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
 
 账号与收藏（`Authorization: Bearer <token>`）：
 - `POST /api/auth/dsh`：body `{ dsh_token, client?, device?, client_profile? }`，用 DSH 登录凭据换取本站令牌；token 失效返回 401 `dsh_token_invalid`，平台校验失败返回 502 `platform_verify_failed`

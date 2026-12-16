@@ -13,6 +13,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createAI } from './ai.js'
 
 export const name = 'blazehub-client'
 export const inject = ['webServer']
@@ -227,6 +228,8 @@ export function apply(ctx, config = {}) {
   let inflight = null
   // 正在执行的一键安装（同一插件防重复触发）
   const installing = new Map()
+  // AI 智能推荐（本地模型 + 本地 Wiki 知识库）
+  const ai = createAI({ ctx, serverUrl, dshHome })
 
   async function ensureBound(force = false) {
     if (inflight) {
@@ -859,6 +862,44 @@ export function apply(ctx, config = {}) {
         runSelfUpdate(pm, st.current, st.latest, st.url).catch(() => { selfUpdating = false })
       }, 400)
       return
+    }
+
+    if (sub === '/ai/config' && method === 'GET') {
+      return sendJSON(res, 200, await ai.status())
+    }
+
+    if (sub === '/ai/config' && method === 'POST') {
+      if (req.headers['content-type'] && !/^application\/json\b/i.test(String(req.headers['content-type']))) {
+        return sendJSON(res, 415, { ok: false, error: 'bad_request', message: '请求格式错误' })
+      }
+      let body
+      try {
+        body = await readJSON(req)
+      } catch {
+        return sendJSON(res, 400, { ok: false, error: 'bad_request', message: '请求格式错误' })
+      }
+      const out = await ai.updateConfig(body || {})
+      return sendJSON(res, 200, out)
+    }
+
+    if (sub === '/ai/kb/build' && method === 'POST') {
+      const out = await ai.startBuild()
+      return sendJSON(res, 200, out)
+    }
+
+    if (sub === '/ai/recommend' && method === 'POST') {
+      if (req.headers['content-type'] && !/^application\/json\b/i.test(String(req.headers['content-type']))) {
+        return sendJSON(res, 415, { ok: false, error: 'bad_request', message: '请求格式错误' })
+      }
+      let body
+      try {
+        body = await readJSON(req)
+      } catch {
+        return sendJSON(res, 400, { ok: false, error: 'bad_request', message: '请求格式错误' })
+      }
+      const query = body && typeof body.query === 'string' ? body.query : ''
+      const out = await ai.recommend(query)
+      return sendJSON(res, 200, out)
     }
 
     if (sub === '/install' && method === 'POST') {
