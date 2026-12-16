@@ -1,7 +1,7 @@
 {
   "name": "blazehub-client",
-  "version": "2.0.0",
-  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览并收藏插件，跨机器同步收藏",
+  "version": "2.0.1",
+  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览、收藏、查看详情弹窗并一键安装插件到本地，收藏跨机器同步",
   "type": "module",
   "main": "lib/index.js",
   "files": [
@@ -22,6 +22,10 @@
       "inject": []
     }
   },
-  "keywords": ["dsh-plugin", "plugin-marketplace", "blazehub"],
+  "keywords": [
+    "dsh-plugin",
+    "plugin-marketplace",
+    "blazehub"
+  ],
   "license": "MIT"
 }

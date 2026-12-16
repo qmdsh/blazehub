@@ -142,7 +142,7 @@ curl -fsSL "<本站>/api/install/<key>?profile=web" | sh
 
 ## DSH 客户端插件：账号绑定 + 收藏跨机器同步
 
-`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。
+`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。点「详情」在面板内弹窗查看描述、能力、版本与本地镜像状态，并可直接**一键安装到本地当前 DSH profile**（优先下载本站已镜像制品；尚未镜像时自动回退到 `install_hint`/npm/GitHub 源站安装，安装结果会提示已启用或需重启 DSH）。
 
 ### 安装
 
@@ -209,13 +209,16 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 3. 校验通过后签发本站会话令牌（只存 SHA-256 到 `user_tokens`），Host 半缓存到 `$DSH_HOME/blazehub/session.json`；令牌失效时自动用当前 DSH 登录态重新绑定。
 4. 收藏写入 `favorites(user_id, plugin_id)`；另一台机器安装同一插件并登录同一 DeepSeek 账号时，因为平台用户 ID 相同，会自动映射到同一 `users` 行，收藏即恢复。
 5. 若当前 DSH 未登录 DeepSeek，面板显示提示和「重新绑定」按钮；若平台校验被限流/不可达，会提示稍后重试。
-6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板只做浏览、搜索、来源/分类筛选和收藏，详情/安装跳转本站 `detail.html`。
+6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板提供浏览、搜索、来源/分类筛选、收藏、弹窗详情和本机一键安装（调用 DSH 的 `pluginManager.installBundle` 写入当前 profile）。
 
 ### 插件注册的同源接口（需 DSH 已认证 Cookie，插件内部使用）
 
 - `GET /blazehub/status`、`POST /blazehub/rebind`：绑定状态 / 强制重新绑定
 - `GET /blazehub/plugins?q=&category=&source=&sort=&page=&size=`、`GET /blazehub/categories?source=`、`GET /blazehub/sources`：本站数据的只读代理
 - `GET /blazehub/favorites?q=&page=&size=`、`POST /blazehub/favorites {key, action}`：收藏列表与增删
+- `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源）
+- `GET /blazehub/installed`：当前 DSH profile 已安装的依赖包名
+- `POST /blazehub/install {key}`：在本地一键安装插件——优先下载本站制品到 `$DSH_HOME/blazehub/artifacts/` 后交给 DSH `pluginManager.installBundle`；未镜像时回退到源站 spec；返回 `{ ok, message, mode, application, version, bundle, error }`
 
 ## API
 

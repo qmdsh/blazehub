@@ -9,7 +9,7 @@
  * 账号绑定自动完成：只要 DSH 登录了 DeepSeek 账号，同一账号在任何机器上都会映射到同一个
  * BlazeHub 用户，因此收藏可以跨机器同步。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -185,6 +185,8 @@ export function apply(ctx, config = {}) {
   }
 
   let inflight = null
+  // 正在执行的一键安装（同一插件防重复触发）
+  const installing = new Map()
 
   async function ensureBound(force = false) {
     if (inflight) {
@@ -316,6 +318,177 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 详情弹窗 + 本地一键安装
+  // ---------------------------------------------------------------------------
+
+  function artifactCacheDir() {
+    return path.join(dshHome(), 'blazehub', 'artifacts')
+  }
+
+  // 当前 DSH profile 的信息（已装依赖、目录）
+  async function profileInfo() {
+    let pc = null
+    let pm = null
+    try { pc = typeof ctx.get === 'function' ? ctx.get('profileContext') : null } catch {}
+    try { pm = typeof ctx.get === 'function' ? ctx.get('pluginManager') : null } catch {}
+    let dir = (pc && (pc.dir || (pc.profile && pc.profile.dir))) || (pm && pm.profile && pm.profile.dir) || ''
+    let installed = []
+    if (dir) {
+      try {
+        const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'))
+        installed = Object.keys((pkg && pkg.dependencies) || {})
+      } catch {}
+    }
+    return {
+      dir,
+      name: (dir && path.basename(dir)) || '',
+      installed,
+      hasManager: !!(pm && typeof pm.installBundle === 'function'),
+    }
+  }
+
+  // 从插件记录的安装提示中提取可用于 `pnpm add` 的 spec
+  function sourceInstallSpec(p) {
+    const hint = String((p && p.install_hint) || '')
+    const m = /(?:^|\s)add\s+(.+)$/.exec(hint)
+    if (m) {
+      const spec = m[1].trim().split(/\s+/)[0]
+      if (spec && !spec.startsWith('-')) return spec
+    }
+    if (p && p.npm) return String(p.npm)
+    if (p && p.repo_url && /^(https?:\/\/|github:|git@|gitlab:|bitbucket:)/i.test(String(p.repo_url))) return String(p.repo_url)
+    return ''
+  }
+
+  // 下载本地镜像制品到 $DSH_HOME/blazehub/artifacts（持久化缓存，供 pnpm 引用）
+  async function ensureArtifactFile(v) {
+    const dir = artifactCacheDir()
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+    const safeVer = String(v.version || '').replace(/[^0-9A-Za-z._-]+/g, '_') || 'ver'
+    const file = path.join(dir, `artifact-${v.id}-${safeVer}.tgz`)
+    try {
+      const st = await fs.stat(file)
+      if (st.isFile() && st.size > 64) return file
+    } catch {}
+    const res = await fetch(`${serverUrl}/api/artifacts/${v.id}/download`, {
+      signal: AbortSignal.timeout(180000),
+    })
+    if (!res.ok) throw new Error('下载本地制品失败（HTTP ' + res.status + '）')
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length < 64 || buf[0] !== 0x1f || buf[1] !== 0x8b) throw new Error('本地制品内容无效')
+    const tmp = `${file}.part-${process.pid}-${Date.now()}`
+    await fs.writeFile(tmp, buf, { mode: 0o600 })
+    await fs.rename(tmp, file)
+    return file
+  }
+
+  const INSTALL_ERROR_TEXT = {
+    'already-installed': '该插件已经安装过了，无需重复安装',
+    'incompatible-version': '与当前 DSH 版本不兼容，已取消安装',
+    'not-bundle': '该包不是 DSH 插件（缺少 bundle 声明），未安装',
+    'invalid-spec': '插件安装地址无效',
+    'ambiguous-install': '安装来源不明确，无法安装',
+    'unsupported-platform': '该插件不支持当前系统平台',
+    'unexpected-package': '安装内容与预期不符，已自动回滚',
+    'stale-approval': '构建脚本授权已过期，请重试',
+    'stop-profile': '当前 DSH profile 已停止，无法安装',
+    'operation-error': '安装过程中出现错误',
+  }
+
+  function summarizeInstall(result, extra) {
+    const app = (result && result.application) || ''
+    const code = result && result.error && result.error.code
+    const base = {
+      application: app,
+      bundle: (result && result.bundle) || '',
+      version: (result && result.version) || extra.version || '',
+      mode: extra.mode,
+      spec: extra.mode === 'source' ? extra.spec : '',
+    }
+    if (app === 'applied' || app === 'overridden') {
+      return { ...base, ok: true, message: '安装成功，已启用' }
+    }
+    if (app === 'restart-required') {
+      return { ...base, ok: true, message: '安装成功，重启 DSH 后生效' }
+    }
+    if (app === 'cancelled') {
+      return { ...base, ok: false, error: 'cancelled', message: '安装已取消' }
+    }
+    let msg = INSTALL_ERROR_TEXT[code] || '安装失败'
+    if (result && Array.isArray(result.pendingBuilds) && result.pendingBuilds.length) {
+      msg += '（该插件包含待批准的构建脚本：' + result.pendingBuilds.join('、') + '，未自动放行）'
+    }
+    return {
+      ...base,
+      ok: false,
+      error: code || 'operation-error',
+      message: msg,
+      diagnostic: (result && result.error && result.error.diagnostic) || '',
+    }
+  }
+
+  async function doInstall(key) {
+    const dresp = await fetchJSON(`${serverUrl}/api/plugins/${encodeURIComponent(key)}`, { timeout: 15000 })
+    if (!dresp.ok || !dresp.data) {
+      if (dresp.network) return { ok: false, error: 'server_unreachable', message: '无法连接 BlazeHub 服务：' + dresp.error }
+      return { ok: false, error: 'not_found', message: dresp.status === 404 ? '插件不存在或已下架' : '获取插件信息失败（HTTP ' + dresp.status + '）' }
+    }
+    const detail = dresp.data
+    const p = detail.plugin || {}
+    const versions = detail.versions || []
+    const art = versions.find((v) => v && v.artifact_ok)
+    let spec = ''
+    let mode = ''
+    let version = ''
+    let artifactError = ''
+    if (art) {
+      try {
+        spec = await ensureArtifactFile(art)
+        mode = 'artifact'
+        version = art.version || ''
+      } catch (e) {
+        artifactError = (e && e.message) || '下载失败'
+        spec = ''
+      }
+    }
+    if (!spec) {
+      spec = sourceInstallSpec(p)
+      mode = 'source'
+      version = (versions[0] && versions[0].version) || ''
+    }
+    if (!spec) {
+      return {
+        ok: false,
+        error: 'no_install_source',
+        message: artifactError ? '下载本地制品失败（' + artifactError + '），且没有可用的源站安装地址' : '该插件尚未完成本地镜像，也没有可用的源站安装地址',
+      }
+    }
+    let pm = null
+    try { pm = typeof ctx.get === 'function' ? ctx.get('pluginManager') : null } catch {}
+    if (!pm || typeof pm.installBundle !== 'function') {
+      return {
+        ok: false,
+        error: 'unsupported',
+        message: '当前 DSH 运行环境未提供插件管理服务，请到「设置 → 插件 → 添加插件」手动安装',
+      }
+    }
+    let result
+    try {
+      result = await pm.installBundle(spec, { requestId: randomUUID() })
+    } catch (e) {
+      return {
+        ok: false,
+        error: 'install_failed',
+        mode,
+        message: '安装失败：' + ((e && e.message) || '未知错误'),
+      }
+    }
+    const out = summarizeInstall(result, { mode, version, spec })
+    if (artifactError && mode === 'source') out.artifact_error = artifactError
+    return out
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url || '/', 'http://dsh.local')
     const sub = url.pathname.slice('/blazehub'.length).replace(/\/+$/, '') || '/'
@@ -360,6 +533,47 @@ export function apply(ctx, config = {}) {
       const r = await fetchJSON(serverUrl + '/api/sources')
       if (!r.ok) return sendJSON(res, r.network ? 502 : r.status, { error: 'upstream_error', message: '获取数据源失败' })
       return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/detail' && method === 'GET') {
+      const key = (url.searchParams.get('key') || '').trim()
+      if (!key) return sendJSON(res, 400, { error: 'bad_request', message: '缺少插件 key' })
+      const r = await fetchJSON(`${serverUrl}/api/plugins/${encodeURIComponent(key)}`, { timeout: 15000 })
+      if (!r.ok) {
+        return sendJSON(res, r.network ? 502 : (r.status || 502), {
+          error: r.network ? 'server_unreachable' : 'upstream_error',
+          message: r.network ? '无法连接 BlazeHub 服务：' + r.error : (r.status === 404 ? '插件不存在' : '获取插件详情失败'),
+        })
+      }
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/installed' && method === 'GET') {
+      const info = await profileInfo()
+      return sendJSON(res, 200, { installed: info.installed, profile: info.name, has_manager: info.hasManager })
+    }
+
+    if (sub === '/install' && method === 'POST') {
+      if (req.headers['content-type'] && !/^application\/json\b/i.test(String(req.headers['content-type']))) {
+        return sendJSON(res, 415, { error: 'bad_request', message: '请求格式错误' })
+      }
+      let body
+      try {
+        body = await readJSON(req)
+      } catch (e) {
+        return sendJSON(res, 400, { error: 'bad_request', message: '请求格式错误' })
+      }
+      const key = body && typeof body.key === 'string' ? body.key.trim() : ''
+      if (!key) return sendJSON(res, 400, { error: 'bad_request', message: '缺少插件 key' })
+      if (installing.has(key)) {
+        return sendJSON(res, 409, { error: 'installing', message: '该插件正在安装中，请稍候' })
+      }
+      const task = doInstall(key)
+        .catch((e) => ({ ok: false, error: 'install_failed', message: '安装失败：' + ((e && e.message) || '未知错误') }))
+        .finally(() => { installing.delete(key) })
+      installing.set(key, task)
+      const result = await task
+      return sendJSON(res, 200, result)
     }
 
     if (sub === '/favorites' && method === 'GET') {

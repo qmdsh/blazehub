@@ -20,11 +20,17 @@ function fmtNum(n) {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
   return String(n);
 }
+function fmtSize(n) {
+  n = Number(n) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
 function shortSource(name) {
   return String(name).replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").trim() || name;
 }
 function initialOf(p) {
-  var s = String(p.title || p.name || p.key || "?").trim();
+  var s = String((p && (p.title || p.name || p.key)) || "?").trim();
   // 标题如 "owner/repo" 时取 repo 首字母更好看
   if (s.indexOf("/") >= 0) s = s.split("/").pop() || s;
   return s.slice(0, 1).toUpperCase();
@@ -38,6 +44,43 @@ function avatarBg(seed) {
   var h1 = hueOf(seed);
   return "linear-gradient(135deg, hsl(" + h1 + " 72% 58%), hsl(" + ((h1 + 48) % 360) + " 72% 46%))";
 }
+function basePkgName(spec) {
+  var s = String(spec || "").trim();
+  if (!s) return "";
+  s = s.replace(/^(?:link|file):/i, "");
+  if (/^(?:https?:|git@|git\+|github:|gitlab:|bitbucket:)/i.test(s)) return "";
+  if (s.charAt(0) === "@") {
+    var slash = s.indexOf("/");
+    if (slash < 0) return "";
+    var rest = s.slice(slash + 1);
+    var at = rest.indexOf("@");
+    return "@" + s.slice(1, slash) + "/" + (at >= 0 ? rest.slice(0, at) : rest);
+  }
+  var at2 = s.indexOf("@");
+  return at2 >= 0 ? s.slice(0, at2) : s;
+}
+function pluginPackageNames(p) {
+  var arr = [];
+  if (p.npm) arr.push(basePkgName(p.npm));
+  var hint = String(p.install_hint || "");
+  var m = /(?:^|\s)add\s+(.+)$/.exec(hint);
+  if (m) arr.push(basePkgName(m[1].trim().split(/\s+/)[0]));
+  if (p.name) arr.push(String(p.name));
+  var out = [];
+  arr.forEach(function (n) { if (n && out.indexOf(n) < 0) out.push(n); });
+  return out;
+}
+function sourceInstallSpecClient(p) {
+  var hint = String((p && p.install_hint) || "");
+  var m = /(?:^|\s)add\s+(.+)$/.exec(hint);
+  if (m) {
+    var s = m[1].trim().split(/\s+/)[0];
+    if (s && s.charAt(0) !== "-") return s;
+  }
+  if (p && p.npm) return String(p.npm);
+  if (p && p.repo_url && /^(https?:\/\/|github:|git@|gitlab:|bitbucket:)/i.test(String(p.repo_url))) return String(p.repo_url);
+  return "";
+}
 
 var C = {
   text: "var(--dsw-alias-label-primary, #e8e9f0)",
@@ -45,6 +88,7 @@ var C = {
   dim: "var(--dsw-alias-label-tertiary, rgba(232,233,240,.5))",
   bg: "var(--dsw-alias-bg-layer-2, rgba(127,127,127,.09))",
   bg3: "var(--dsw-alias-bg-layer-3, rgba(127,127,127,.14))",
+  panel: "var(--dsw-alias-bg-layer-2, #1c1d24)",
   border: "var(--dsw-alias-border-l2, rgba(127,127,127,.24))",
   borderStrong: "var(--dsw-alias-border-l3, rgba(127,127,127,.42))",
   brand: "var(--dsw-alias-brand-primary, #4d6bfe)",
@@ -52,6 +96,7 @@ var C = {
   err: "var(--dsw-alias-state-error-primary, #e5484d)",
   warn: "var(--dsw-alias-state-warn-primary, #e8a33d)"
 };
+var MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 
 var CSS = [
   ".bh-root{box-sizing:border-box;height:100%;width:100%;overflow-y:auto;color:" + C.text + ";font-family:inherit;line-height:1.5}",
@@ -68,7 +113,31 @@ var CSS = [
   ".bh-input:focus{border-color:" + C.brand + ";box-shadow:0 0 0 3px rgba(77,107,254,.22)}",
   ".bh-link{color:inherit;text-decoration:none}",
   ".bh-link:hover{color:" + C.brand + "}",
-  ".bh-tabin{transition:background .15s,color .15s;cursor:pointer}"
+  ".bh-link-btn{background:none;border:none;padding:0;margin:0;font:inherit;color:" + C.text + ";font-weight:650;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}",
+  ".bh-link-btn:hover{color:" + C.brand + "}",
+  ".bh-tabin{transition:background .15s,color .15s;cursor:pointer}",
+  /* 详情弹窗 */
+  ".bh-modal-mask{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(7,9,16,.56);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}",
+  ".bh-modal{width:min(720px,100%);max-height:min(780px,calc(100vh - 44px));display:flex;flex-direction:column;overflow:hidden;border-radius:18px;background:" + C.panel + ";border:1px solid " + C.borderStrong + ";box-shadow:0 24px 80px rgba(0,0,0,.42);color:" + C.text + "}",
+  ".bh-mhead{padding:22px 24px 14px;display:flex;gap:14px;align-items:flex-start;flex:none}",
+  ".bh-mtitle{font-size:18px;font-weight:700;line-height:1.35;word-break:break-word}",
+  ".bh-modal-x{width:30px;height:30px;border-radius:9px;border:1px solid " + C.border + ";background:transparent;color:" + C.sub + ";font-size:17px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none;transition:background .15s,color .15s}",
+  ".bh-modal-x:hover{background:" + C.bg3 + ";color:" + C.text + "}",
+  ".bh-mbody{padding:0 24px 16px;overflow-y:auto;min-height:0;flex:1}",
+  ".bh-msec{margin-top:16px}",
+  ".bh-mh{font-size:12px;font-weight:650;color:" + C.dim + ";margin-bottom:7px;letter-spacing:.3px}",
+  ".bh-mdesc{font-size:13.5px;line-height:1.78;color:" + C.text + ";white-space:pre-wrap;word-break:break-word}",
+  ".bh-pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 8px;border-radius:999px;background:" + C.bg3 + ";color:" + C.sub + ";white-space:nowrap}",
+  ".bh-cap{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:6px;border:1px solid " + C.border + ";background:" + C.bg + ";color:" + C.sub + ";font-family:" + MONO + "}",
+  ".bh-vrow{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12.5px;flex-wrap:wrap}",
+  ".bh-vrow + .bh-vrow{border-top:1px dashed " + C.border + "}",
+  ".bh-mfoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 24px;border-top:1px solid " + C.border + ";flex:none}",
+  ".bh-mbtn{border:none;border-radius:10px;padding:9px 16px;font-size:13px;font-weight:650;line-height:1.2;cursor:pointer;background:" + C.brand + ";color:#fff;transition:filter .15s,background .15s;white-space:nowrap;font-family:inherit}",
+  ".bh-mbtn:hover{filter:brightness(1.08)}",
+  ".bh-mbtn:disabled{opacity:.6;cursor:default;filter:none}",
+  ".bh-mbtn.done{background:" + C.bg3 + ";color:" + C.sub + ";opacity:1}",
+  ".bh-result{margin-top:14px;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.65;border:1px solid transparent}",
+  ".bh-result .sub{display:block;margin-top:3px;font-size:11.5px;color:" + C.sub + ";word-break:break-word}"
 ].join("\n");
 
 async function api(path, opts) {
@@ -97,7 +166,7 @@ async function api(path, opts) {
 
 function Badge(props) {
   return h("span", {
-    style: { fontSize: 11, padding: "1px 7px", borderRadius: 999, background: props.bg || C.bg3, color: props.color || C.sub, whiteSpace: "nowrap", flex: "none" }
+    style: { fontSize: 11, padding: "1px 7px", borderRadius: 999, background: props.bg || C.bg3, color: props.color || C.sub, whiteSpace: "nowrap", flex: "none", lineHeight: 1.6 }
   }, props.children);
 }
 
@@ -138,7 +207,14 @@ function MarketPage() {
   var busyKey = busyState[0], setBusyKey = busyState[1];
   var toastState = useState("");
   var toastMsg = toastState[0], setToastMsg = toastState[1];
+  var installedState = useState(function () { return {}; });
+  var installed = installedState[0], setInstalled = installedState[1];
+  var modalState = useState(null);
+  var modal = modalState[0], setModal = modalState[1];
+  var installState = useState(null);
+  var installInfo = installState[0], setInstallInfo = installState[1];
   var seqRef = useRef(0);
+  var modalSeq = useRef(0);
   var toastTimer = useRef(null);
   var reboundRef = useRef(false);
 
@@ -163,6 +239,14 @@ function MarketPage() {
     try {
       var list = await api("/sources");
       setSources(Array.isArray(list) ? list : []);
+    } catch (e) {}
+  }
+  async function refreshInstalled() {
+    try {
+      var d = await api("/installed");
+      var map = {};
+      (d.installed || []).forEach(function (n) { map[n] = true; });
+      setInstalled(map);
     } catch (e) {}
   }
   async function syncFavKeys() {
@@ -194,6 +278,7 @@ function MarketPage() {
 
   useEffect(function () {
     refreshStatus(false);
+    refreshInstalled();
     loadCats();
     loadSources();
   }, []);
@@ -202,6 +287,20 @@ function MarketPage() {
     var t = setTimeout(function () { setDebouncedQuery(query.trim()); }, 320);
     return function () { clearTimeout(t); };
   }, [query]);
+
+  // 弹窗打开时按 Esc 关闭
+  useEffect(function () {
+    if (!modal) return;
+    function onKey(e) {
+      if (e.key === "Escape" && !(installInfo && installInfo.busy)) {
+        modalSeq.current++;
+        setModal(null);
+        setInstallInfo(null);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return function () { window.removeEventListener("keydown", onKey); };
+  }, [modal && modal.key, installInfo && installInfo.busy]);
 
   async function loadList(pageNo, append) {
     var seq = ++seqRef.current;
@@ -283,6 +382,55 @@ function MarketPage() {
     }
   }
 
+  // ---------- 详情弹窗 + 本地一键安装 ----------
+  function openDetail(p) {
+    var key = p && p.key;
+    if (!key) return;
+    var seq = ++modalSeq.current;
+    setInstallInfo(null);
+    setModal({ key: key, loading: true, error: "", data: null });
+    api("/detail?key=" + encodeURIComponent(key)).then(function (d) {
+      if (seq !== modalSeq.current) return;
+      setModal({ key: key, loading: false, error: "", data: d });
+    }).catch(function (e) {
+      if (seq !== modalSeq.current) return;
+      setModal({ key: key, loading: false, error: (e && e.message) || "加载插件详情失败", data: null });
+    });
+  }
+
+  function closeModal() {
+    if (installInfo && installInfo.busy) return;
+    modalSeq.current++;
+    setModal(null);
+    setInstallInfo(null);
+  }
+
+  async function startInstall() {
+    if (!modal || !modal.data || (installInfo && installInfo.busy)) return;
+    var p = modal.data.plugin || {};
+    setInstallInfo({ busy: true, message: "正在准备安装…" });
+    try {
+      var res = await api("/install", { method: "POST", body: JSON.stringify({ key: p.key || modal.key }) });
+      if (res && res.ok) {
+        setInstallInfo({ busy: false, ok: true, message: res.message || "安装成功", mode: res.mode, application: res.application, version: res.version });
+        if (res.bundle) {
+          setInstalled(function (prev) { var next = Object.assign({}, prev); next[res.bundle] = true; return next; });
+        }
+        refreshInstalled();
+      } else {
+        setInstallInfo({ busy: false, ok: false, message: (res && res.message) || "安装失败", mode: res && res.mode, code: res && res.error, diagnostic: res && res.diagnostic });
+      }
+    } catch (e) {
+      setInstallInfo({ busy: false, ok: false, message: (e && e.message) || "安装失败" });
+    }
+  }
+
+  function isInstalled(p) {
+    var names = pluginPackageNames(p || {});
+    for (var i = 0; i < names.length; i++) if (installed[names[i]]) return true;
+    return false;
+  }
+
   var bound = status.bound;
   var stData = status.data || {};
   var serverUrl = stData.serverUrl || "";
@@ -313,7 +461,7 @@ function MarketPage() {
           h("span", { style: { width: 30, height: 30, borderRadius: 9, background: "linear-gradient(135deg,#ff8a3d,#ff4d6d)", display: "inline-flex", alignItems: "center", justifyContent: "center", color: "#fff", fontWeight: 800, fontSize: 15 } }, "D"),
           h("span", { style: { fontSize: 20, fontWeight: 700, letterSpacing: .2 } }, "BlazeHub 插件市场")
         ),
-        h("div", { style: { fontSize: 12.5, color: C.sub, marginTop: 6 } }, "在 DSH 里浏览、收藏插件；收藏跟当前 DeepSeek 账号走，换机器登录同一账号即可看到。")
+        h("div", { style: { fontSize: 12.5, color: C.sub, marginTop: 6 } }, "在 DSH 里浏览、收藏、一键安装插件；收藏跟当前 DeepSeek 账号走，换机器登录同一账号即可看到。")
       ),
       chip
     );
@@ -410,17 +558,19 @@ function MarketPage() {
   function renderCard(p) {
     var isFav = !!favs[p.key];
     var busy = busyKey === p.key;
+    var inst = isInstalled(p);
     var desc = p.description || p.description_en || p.title_en || "暂无描述";
-    var badge = p.featured
-      ? h(Badge, { bg: "rgba(232,163,61,.18)", color: C.warn }, "精选")
-      : (p.has_artifact ? h(Badge, { bg: "rgba(43,182,115,.16)", color: C.ok }, "已镜像") : null);
+    var badges = [];
+    if (inst) badges.push(h(Badge, { key: "inst", bg: "rgba(77,107,254,.15)", color: C.brand }, "已安装"));
+    if (p.featured) badges.push(h(Badge, { key: "feat", bg: "rgba(232,163,61,.18)", color: C.warn }, "精选"));
+    if (p.has_artifact) badges.push(h(Badge, { key: "art", bg: "rgba(43,182,115,.16)", color: C.ok }, "已镜像"));
     return h("div", { key: p.key, className: "bh-card", style: { border: "1px solid " + C.border, borderRadius: 14, background: C.bg, padding: "14px 15px 13px", display: "flex", flexDirection: "column", minWidth: 0 } },
       h("div", { style: { display: "flex", gap: 11, alignItems: "flex-start" } },
         h("div", { style: { width: 40, height: 40, borderRadius: 11, background: avatarBg(p.key), color: "#fff", fontWeight: 750, fontSize: 17, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" } }, initialOf(p)),
         h("div", { style: { minWidth: 0, flex: 1 } },
           h("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 } },
-            h("a", { className: "bh-link", href: detailUrl(p.key), target: "_blank", rel: "noreferrer", title: p.title || p.name, style: { fontWeight: 650, fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } }, p.title || p.name || p.key),
-            badge
+            h("button", { type: "button", className: "bh-link-btn", title: p.title || p.name, onClick: function () { openDetail(p); } }, p.title || p.name || p.key),
+            badges.length > 0 ? h("span", { style: { display: "inline-flex", alignItems: "center", gap: 4, flex: "none" } }, badges) : null
           ),
           h("div", { style: { fontSize: 12, color: C.dim, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.owner || p.npm || "unknown")
         )
@@ -441,7 +591,11 @@ function MarketPage() {
             color: isFav ? C.warn : C.text
           }
         }, busy ? "…" : (isFav ? "★ 已收藏" : "☆ 收藏")),
-        h("a", { href: detailUrl(p.key), target: "_blank", rel: "noreferrer", className: "bh-link", style: { fontSize: 12.5, color: C.sub, padding: "5px 9px", border: "1px solid " + C.border, borderRadius: 9, whiteSpace: "nowrap" } }, "详情 ↗")
+        h("button", {
+          type: "button", className: "bh-btn",
+          onClick: function () { openDetail(p); },
+          style: { fontSize: 12.5, color: C.sub, padding: "5px 9px", border: "1px solid " + C.border, borderRadius: 9, whiteSpace: "nowrap", background: "transparent" }
+        }, "详情")
       )
     );
   }
@@ -480,7 +634,143 @@ function MarketPage() {
     );
   }
 
-  return h("div", { className: "bh-root" },
+  function renderModal() {
+    if (!modal) return null;
+    var data = modal.data;
+    var loadingModal = modal.loading;
+    var p = (data && data.plugin) || {};
+    var versions = (data && data.versions) || [];
+    var sources = (data && data.source_tags) || [];
+    var caps = [];
+    try { caps = JSON.parse(p.capabilities || "[]"); } catch (e) {}
+    var inst = data ? isInstalled(p) : false;
+    var hasArtifact = versions.some(function (v) { return v && v.artifact_ok; });
+    var latestVersion = (versions[0] && versions[0].version) || "";
+    var sourceSpec = sourceInstallSpecClient(p);
+    var canInstall = hasArtifact || !!sourceSpec;
+    var busy = !!(installInfo && installInfo.busy);
+    var done = inst || !!(installInfo && installInfo.ok);
+    var metaPills = [];
+    if (data && !loadingModal && !modal.error) {
+      if (p.stars != null) metaPills.push(h("span", { key: "st", className: "bh-pill", style: { background: "rgba(232,163,61,.15)", color: C.warn } }, "★ " + fmtNum(p.stars) + " Stars"));
+      if (p.downloads) metaPills.push(h("span", { key: "dl", className: "bh-pill" }, "下载 " + fmtNum(p.downloads)));
+      if (p.category) metaPills.push(h("span", { key: "cat", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, catName(p.category)));
+      if (latestVersion) metaPills.push(h("span", { key: "ver", className: "bh-pill", style: { fontFamily: MONO } }, "v" + latestVersion));
+      metaPills.push(h("span", { key: "art", className: "bh-pill", style: hasArtifact ? { background: "rgba(43,182,115,.14)", color: C.ok } : null }, hasArtifact ? "本地已镜像" : "待镜像"));
+      if (inst) metaPills.push(h("span", { key: "inst", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, "已安装"));
+    }
+
+    var body = [];
+    if (loadingModal) {
+      body.push(h("div", { key: "ld", style: { padding: "44px 0 30px", textAlign: "center", color: C.sub, fontSize: 13 } }, "正在加载插件详情…"));
+    } else if (modal.error) {
+      body.push(h("div", { key: "er", style: { padding: "36px 0 24px", textAlign: "center", color: C.err, fontSize: 13 } },
+        h("div", null, modal.error),
+        h("button", {
+          type: "button", className: "bh-btn",
+          onClick: function () { openDetail({ key: modal.key }); },
+          style: { marginTop: 12, padding: "6px 14px", borderRadius: 9, border: "1px solid " + C.border, background: "transparent", color: C.text, fontSize: 12.5, cursor: "pointer" }
+        }, "重试")
+      ));
+    } else if (data) {
+      body.push(h("div", { key: "desc", className: "bh-msec" },
+        h("div", { className: "bh-mdesc" }, p.description || p.description_en || "暂无描述")
+      ));
+      if (caps.length > 0) {
+        body.push(h("div", { key: "caps", className: "bh-msec" },
+          h("div", { className: "bh-mh" }, "能力声明"),
+          h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } }, caps.map(function (c, i) { return h("span", { key: i, className: "bh-cap" }, c); }))
+        ));
+      }
+      body.push(h("div", { key: "vers", className: "bh-msec" },
+        h("div", { className: "bh-mh" }, "版本与本地制品"),
+        h("div", null, versions.length > 0 ? versions.slice(0, 8).map(function (v, i) {
+          return h("div", { key: v.id || i, className: "bh-vrow" },
+            h("span", { style: { fontFamily: MONO, fontWeight: 600 } }, "v" + v.version),
+            v.is_pre ? h("span", { style: { fontSize: 11, color: C.warn } }, "预发布") : null,
+            v.released_at ? h("span", { style: { color: C.dim, fontSize: 12 } }, String(v.released_at).slice(0, 10)) : null,
+            v.size > 0 ? h("span", { style: { color: C.dim, fontSize: 11.5 } }, fmtSize(v.size)) : null,
+            h("span", { style: { flex: 1 } }),
+            v.artifact_ok ? h(Badge, { bg: "rgba(43,182,115,.14)", color: C.ok }, "已镜像") : h(Badge, null, "待镜像")
+          );
+        }) : h("div", { style: { fontSize: 12.5, color: C.dim } }, "暂无版本信息"))
+      ));
+      if (sources.length > 0) {
+        body.push(h("div", { key: "src", className: "bh-msec" },
+          h("div", { className: "bh-mh" }, "数据源"),
+          h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } }, sources.map(function (s, i) { return h("span", { key: i, className: "bh-pill" }, shortSource(s)); }))
+        ));
+      }
+      if (installInfo && installInfo.message) {
+        var tone = busy
+          ? { bg: "rgba(77,107,254,.10)", bd: "rgba(77,107,254,.35)" }
+          : installInfo.ok
+            ? { bg: "rgba(43,182,115,.12)", bd: "rgba(43,182,115,.45)" }
+            : { bg: "rgba(229,72,77,.12)", bd: "rgba(229,72,77,.42)" };
+        var subText = "";
+        if (!busy) {
+          if (installInfo.ok) {
+            subText = installInfo.mode === "artifact" ? "来源：BlazeHub 本地镜像" : "来源：源站安装（本地镜像待补齐）";
+            if (installInfo.application === "restart-required") subText += " · 重启 DSH 后生效";
+          } else if (installInfo.diagnostic) {
+            subText = String(installInfo.diagnostic).slice(0, 300);
+          }
+        } else {
+          subText = hasArtifact ? "正在下载 BlazeHub 本地制品并写入当前 profile…" : "本地制品待补齐，正在通过源站安装到当前 profile…";
+        }
+        body.push(h("div", { key: "res", className: "bh-result", style: { background: tone.bg, borderColor: tone.bd, color: C.text } },
+          h("div", null, installInfo.message),
+          subText ? h("span", { className: "sub" }, subText) : null
+        ));
+      }
+    }
+
+    var modeNote = "";
+    if (data && !loadingModal && !modal.error) {
+      if (hasArtifact) modeNote = "将使用 BlazeHub 本地镜像安装" + (latestVersion ? "（v" + latestVersion + "）" : "");
+      else if (sourceSpec) modeNote = "本地镜像待补齐，将回退到源站安装";
+      else modeNote = "暂无可用安装来源";
+    }
+
+    return h("div", { className: "bh-modal-mask", onClick: function (e) { if (e.target === e.currentTarget) closeModal(); } },
+      h("div", { className: "bh-modal", role: "dialog", "aria-modal": "true", "aria-label": "插件详情" },
+        h("div", { className: "bh-mhead" },
+          h("div", { style: { width: 54, height: 54, borderRadius: 15, background: avatarBg(p.key || modal.key), color: "#fff", fontWeight: 750, fontSize: 21, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" } }, initialOf(p.key ? p : { key: modal.key })),
+          h("div", { style: { flex: 1, minWidth: 0 } },
+            h("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 } },
+              h("div", { className: "bh-mtitle", style: { flex: 1, minWidth: 0 } }, p.title || p.name || modal.key),
+              h("button", { type: "button", className: "bh-modal-x", title: "关闭", "aria-label": "关闭", onClick: closeModal }, "×")
+            ),
+            data && !loadingModal && !modal.error
+              ? h("div", { style: { fontSize: 12.5, color: C.sub, marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, (p.owner ? "by " + p.owner : (p.npm || "")))
+              : null,
+            metaPills.length > 0
+              ? h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 } }, metaPills)
+              : null
+          )
+        ),
+        h("div", { className: "bh-mbody" }, body),
+        h("div", { className: "bh-mfoot" },
+          data && !loadingModal && !modal.error
+            ? h("div", { style: { flex: 1, minWidth: 150, display: "flex", flexDirection: "column", gap: 3 } },
+                h("a", { href: detailUrl(p.key || modal.key), target: "_blank", rel: "noreferrer", className: "bh-link", style: { fontSize: 12.5, color: C.sub, alignSelf: "flex-start" } }, "在浏览器中打开详情 ↗"),
+                modeNote ? h("span", { style: { fontSize: 11.5, color: C.dim } }, modeNote) : null
+              )
+            : h("span", { style: { flex: 1 } }),
+          data && !loadingModal && !modal.error
+            ? h("button", {
+                type: "button",
+                className: "bh-mbtn" + (done ? " done" : ""),
+                disabled: busy || done || !canInstall,
+                onClick: startInstall
+              }, busy ? "正在安装…" : done ? "已安装" : "一键安装到本地")
+            : null
+        )
+      )
+    );
+  }
+
+  return h("div", { className: "bh-root", style: modal ? { overflowY: "hidden" } : null },
     h("style", null, CSS),
     h("div", { className: "bh-inner" },
       renderHeader(),
@@ -491,7 +781,8 @@ function MarketPage() {
       toastMsg ? h("div", { style: { position: "sticky", bottom: 14, marginTop: 16, display: "flex", justifyContent: "center", pointerEvents: "none" } },
         h("div", { style: { pointerEvents: "auto", padding: "8px 16px", borderRadius: 999, background: "rgba(20,20,28,.92)", color: "#fff", fontSize: 12.5, boxShadow: "0 6px 22px rgba(0,0,0,.28)" } }, toastMsg)
       ) : null
-    )
+    ),
+    renderModal()
   );
 }
 
