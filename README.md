@@ -204,7 +204,8 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 ### 绑定与收藏原理
 
 1. Host 半插件通过 DSH 账号服务读取当前登录凭据（`getPlatformSession()`），交给本站 `POST /api/auth/dsh`。
-2. 本站带着该凭据向 `dsh_auth.platform_origin` 的 `/auth-api/v0/users/current` 校验，拿到平台用户 ID（`biz_data.id`）后写入 `users` 表（按 `dsh_user_id` 唯一）。
+2. 本站优先带着该凭据向 `dsh_auth.platform_origin` 的 `/auth-api/v0/users/current` 校验，拿到平台用户 ID（`biz_data.id`）后写入 `users` 表（按 `dsh_user_id` 唯一）。
+   - 部分云服务器出口会被平台 WAF 拦截该资料接口（返回 202 challenge），此时插件会在用户本机读取资料并随 `client_profile` 提交；服务端会改用 `/api/v0/users/get_user_summary` 验证令牌确实有效（无效/过期同样返回 401）后采用该资料，保证绑定仍可用。
 3. 校验通过后签发本站会话令牌（只存 SHA-256 到 `user_tokens`），Host 半缓存到 `$DSH_HOME/blazehub/session.json`；令牌失效时自动用当前 DSH 登录态重新绑定。
 4. 收藏写入 `favorites(user_id, plugin_id)`；另一台机器安装同一插件并登录同一 DeepSeek 账号时，因为平台用户 ID 相同，会自动映射到同一 `users` 行，收藏即恢复。
 5. 若当前 DSH 未登录 DeepSeek，面板显示提示和「重新绑定」按钮；若平台校验被限流/不可达，会提示稍后重试。
@@ -221,7 +222,7 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
 
 账号与收藏（`Authorization: Bearer <token>`）：
-- `POST /api/auth/dsh`：body `{ dsh_token, client?, device? }`，用 DSH 登录凭据换取本站令牌；token 失效返回 401 `dsh_token_invalid`，平台校验失败返回 502 `platform_verify_failed`
+- `POST /api/auth/dsh`：body `{ dsh_token, client?, device?, client_profile? }`，用 DSH 登录凭据换取本站令牌；token 失效返回 401 `dsh_token_invalid`，平台校验失败返回 502 `platform_verify_failed`
 - `GET /api/auth/me`：当前绑定用户与收藏数
 - `POST /api/auth/logout`：注销本站令牌
 - `GET /api/favorites?q=&page=&size=`：我的收藏列表（含 `keys`、`total`、`user`）

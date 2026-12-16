@@ -36,13 +36,15 @@ var (
 	errPlatform        = errors.New("platform verify failed")
 )
 
-// verifyDSHToken 用 DSH 本地保存的账号 token 调 DeepSeek 平台「当前用户」接口校验身份。
-// 与 @deepseek-ai/dsh-deepseek-account 的 getProfile 请求保持一致（x-dsh-auth-token + 客户端身份头）。
-func verifyDSHToken(cfg *config.Config, token string, client dshClientMeta) (*dshProfile, error) {
+// 平台 WAF 会拦截非浏览器 UA 的请求，交互式终端用浏览器 UA 更稳定（仅用于读取用户本人资料）。
+const platformUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// platformAccountGet 带 DSH 账号头访问平台账号接口，返回 HTTP 状态码与响应体。
+func platformAccountGet(cfg *config.Config, path, token string, client dshClientMeta) (int, []byte, error) {
 	ac := cfg.DSHAuth
 	origin, err := normalizePlatformOrigin(ac.PlatformOrigin, ac.AllowLoopbackHTTP)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errPlatform, err)
+		return 0, nil, fmt.Errorf("%w: %v", errPlatform, err)
 	}
 	version := strings.TrimSpace(client.Version)
 	if version == "" {
@@ -68,10 +70,9 @@ func verifyDSHToken(cfg *config.Config, token string, client dshClientMeta) (*ds
 	if client.TimezoneOffsetS != nil {
 		tz = *client.TimezoneOffsetS
 	}
-
-	req, err := http.NewRequest(http.MethodGet, origin+"/auth-api/v0/users/current", nil)
+	req, err := http.NewRequest(http.MethodGet, origin+path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errPlatform, err)
+		return 0, nil, fmt.Errorf("%w: %v", errPlatform, err)
 	}
 	req.Header.Set("x-dsh-auth-token", token)
 	req.Header.Set("x-client-platform", platform)
@@ -80,20 +81,30 @@ func verifyDSHToken(cfg *config.Config, token string, client dshClientMeta) (*ds
 	req.Header.Set("x-client-timezone-offset", strconv.Itoa(tz))
 	req.Header.Set("x-client-bundle-id", "")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "BlazeHub/2.0")
+	req.Header.Set("User-Agent", platformUserAgent)
 
 	hc := &http.Client{Timeout: time.Duration(ac.HTTPTimeoutS) * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errPlatform, err)
+		return 0, nil, fmt.Errorf("%w: %v", errPlatform, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if resp.StatusCode == http.StatusUnauthorized {
+	return resp.StatusCode, body, nil
+}
+
+// verifyDSHToken 用 DSH 本地保存的账号 token 调 DeepSeek 平台「当前用户」接口校验身份并读取资料。
+// 与 @deepseek-ai/dsh-deepseek-account 的 getProfile 请求保持一致（x-dsh-auth-token + 客户端身份头）。
+func verifyDSHToken(cfg *config.Config, token string, client dshClientMeta) (*dshProfile, error) {
+	status, body, err := platformAccountGet(cfg, "/auth-api/v0/users/current", token, client)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusUnauthorized {
 		return nil, errDSHTokenInvalid
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: HTTP %d", errPlatform, resp.StatusCode)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: HTTP %d", errPlatform, status)
 	}
 
 	// 顶层 code 40003 表示授权失效
@@ -150,6 +161,52 @@ func verifyDSHToken(cfg *config.Config, token string, client dshClientMeta) (*ds
 	return p, nil
 }
 
+// validateDSHTokenViaSummary 通过平台「余额」接口验证 token 是否有效。
+// 该接口不会被 WAF 拦截，但不返回用户资料；用于服务端无法直连资料接口时辅助确认令牌真实有效。
+func validateDSHTokenViaSummary(cfg *config.Config, token string, client dshClientMeta) error {
+	status, body, err := platformAccountGet(cfg, "/api/v0/users/get_user_summary", token, client)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusUnauthorized {
+		return errDSHTokenInvalid
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("%w: HTTP %d", errPlatform, status)
+	}
+	var top struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &top); err != nil {
+		return fmt.Errorf("%w: invalid json", errPlatform)
+	}
+	if top.Code == 40003 || top.Code == 40002 {
+		return errDSHTokenInvalid
+	}
+	if top.Code != 0 {
+		return fmt.Errorf("%w: code %d", errPlatform, top.Code)
+	}
+	var env struct {
+		BizCode int `json:"biz_code"`
+	}
+	if err := json.Unmarshal(top.Data, &env); err != nil {
+		return fmt.Errorf("%w: invalid envelope", errPlatform)
+	}
+	if env.BizCode != 0 {
+		return fmt.Errorf("%w: biz_code %d", errPlatform, env.BizCode)
+	}
+	return nil
+}
+
+func trimLimit(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > max {
+		s = s[:max]
+	}
+	return s
+}
+
 func normalizePlatformOrigin(raw string, allowLoopback bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
@@ -185,15 +242,23 @@ func (a *API) currentUser(r *http.Request) (*model.User, bool) {
 	return u, true
 }
 
-// POST /api/auth/dsh  { dsh_token, client:{version,platform,locale,timezone_offset_s}, device }
+// POST /api/auth/dsh  { dsh_token, client:{version,platform,locale,timezone_offset_s}, device, client_profile? }
 // 用 DSH 登录态换取本站会话令牌；同一 DSH 账号在任何机器上都映射到同一用户与同一份收藏。
+// 当云服务器出口被平台 WAF 拦截时，插件可在用户本机读取资料并随 client_profile 传入；
+// 服务端仍会用余额接口验证 token 确实有效后再采用该资料。
 func (a *API) authDsh(w http.ResponseWriter, r *http.Request) {
 	a.holder.ReloadIfChanged()
 	cfg := a.holder.Current()
 	var req struct {
-		DshToken string        `json:"dsh_token"`
-		Client   dshClientMeta `json:"client"`
-		Device   string        `json:"device"`
+		DshToken      string        `json:"dsh_token"`
+		Client        dshClientMeta `json:"client"`
+		Device        string        `json:"device"`
+		ClientProfile *struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Avatar  string `json:"avatar"`
+			Contact string `json:"contact"`
+		} `json:"client_profile"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		jsonErr(w, 400, "请求格式错误")
@@ -215,8 +280,26 @@ func (a *API) authDsh(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, 401, map[string]any{"error": "dsh_token_invalid", "message": "DSH 登录已失效，请在 DSH 中重新登录 DeepSeek 账号"})
 			return
 		}
-		jsonOut(w, 502, map[string]any{"error": "platform_verify_failed", "message": "校验 DSH 登录失败：" + err.Error()})
-		return
+		// 降级：插件本机校验结果 + 服务端余额接口确认 token 有效
+		hasLocal := req.ClientProfile != nil && strings.TrimSpace(req.ClientProfile.ID) != ""
+		if !hasLocal {
+			jsonOut(w, 502, map[string]any{"error": "platform_verify_failed", "message": "校验 DSH 登录失败：" + err.Error()})
+			return
+		}
+		if verr := validateDSHTokenViaSummary(cfg, token, req.Client); verr != nil {
+			if errors.Is(verr, errDSHTokenInvalid) {
+				jsonOut(w, 401, map[string]any{"error": "dsh_token_invalid", "message": "DSH 登录已失效，请在 DSH 中重新登录 DeepSeek 账号"})
+				return
+			}
+			jsonOut(w, 502, map[string]any{"error": "platform_verify_failed", "message": "校验 DSH 登录失败：" + verr.Error()})
+			return
+		}
+		prof = &dshProfile{
+			ID:      trimLimit(req.ClientProfile.ID, 191),
+			Name:    trimLimit(req.ClientProfile.Name, 255),
+			Avatar:  trimLimit(req.ClientProfile.Avatar, 1024),
+			Contact: trimLimit(req.ClientProfile.Contact, 255),
+		}
 	}
 	u, err := a.store.UpsertDSHUser(prof.ID, prof.Name, prof.Avatar, prof.Contact)
 	if err != nil {

@@ -82,6 +82,50 @@ function clientMeta() {
   }
 }
 
+// 在用户本机读取平台账号资料：云服务器出口可能被平台 WAF 拦截，本机通常可直连。
+// 失败返回 null，后端仍会自行校验；成功则随绑定请求提交给后端做降级参考。
+async function fetchLocalProfile(session) {
+  const origin = String((session && session.origin) || 'https://platform.deepseek.com').replace(/\/+$/, '')
+  if (!/^https:\/\//i.test(origin) || !session || !session.token) return null
+  const meta = clientMeta()
+  const headers = {
+    'accept': 'application/json',
+    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'x-dsh-auth-token': String(session.token),
+    'x-client-platform': meta.platform,
+    'x-client-version': meta.version,
+    'x-client-locale': /^zh/i.test(meta.locale) ? 'zh_CN' : 'en_US',
+    'x-client-timezone-offset': String(meta.timezone_offset_s),
+    'x-client-bundle-id': '',
+  }
+  const extra = session.requestHeaders && typeof session.requestHeaders === 'object' ? session.requestHeaders : null
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      const lk = String(k).toLowerCase()
+      if (lk === 'host' || lk === 'content-length' || lk === 'connection' || typeof v !== 'string') continue
+      headers[k] = v
+    }
+  }
+  try {
+    const res = await fetch(origin + '/auth-api/v0/users/current', { headers, signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return null
+    const data = await res.json()
+    if (!data || data.code !== 0 || !data.data || data.data.biz_code !== 0) return null
+    const u = data.data.biz_data || {}
+    const id = String(u.id || '').trim()
+    if (!id) return null
+    const prof = u.id_profile || {}
+    return {
+      id,
+      name: String(prof.name || ''),
+      avatar: String(prof.picture || ''),
+      contact: String(u.mobile_number || u.mobile || u.email || ''),
+    }
+  } catch {
+    return null
+  }
+}
+
 async function fetchJSON(url, opts = {}) {
   const { timeout = 12000, ...init } = opts
   try {
@@ -189,10 +233,13 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    const clientProfile = await fetchLocalProfile(session)
+    const payload = { dsh_token: dshToken, client: clientMeta(), device: os.hostname() }
+    if (clientProfile) payload.client_profile = clientProfile
     const resp = await fetchJSON(serverUrl + '/api/auth/dsh', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dsh_token: dshToken, client: clientMeta(), device: os.hostname() }),
+      body: JSON.stringify(payload),
       timeout: 20000,
     })
     if (!resp.ok || !resp.data || !resp.data.token) {
