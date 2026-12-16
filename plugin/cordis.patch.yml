@@ -1,0 +1,7 @@
+# BlazeHub 客户端组合包：插入到当前 profile 的 cordis.patch.yml
+# 安装：dsh plugin --profile desktop add /绝对路径/plugin
+- insert:
+    - id: blazehub
+      name: blazehub-client
+      config:
+        serverUrl: http://127.0.0.1:8899

@@ -1,0 +1,27 @@
+{
+  "name": "blazehub-client",
+  "version": "2.0.0",
+  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览并收藏插件，跨机器同步收藏",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "keywords": ["dsh-plugin", "plugin-marketplace", "blazehub"],
+  "license": "MIT"
+}

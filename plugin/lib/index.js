@@ -1,0 +1,395 @@
+/**
+ * BlazeHub 客户端插件（Host 半）
+ *
+ * 能力：
+ *  1. 读取 DSH 当前登录的 DeepSeek 账号凭据（ctx.get('deepseekAccount').getPlatformSession()），
+ *     交给 BlazeHub 服务端校验后换取站内会话令牌并缓存到 $DSH_HOME/blazehub/session.json
+ *  2. 注册同源 HTTP 接口 /blazehub/*：给 DSH 里的市场面板提供账号状态、插件检索、收藏读写代理
+ *
+ * 账号绑定自动完成：只要 DSH 登录了 DeepSeek 账号，同一账号在任何机器上都会映射到同一个
+ * BlazeHub 用户，因此收藏可以跨机器同步。
+ */
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export const name = 'blazehub-client'
+export const inject = ['webServer']
+
+const CLIENT_VERSION = '0.3.0-rc.2'
+
+function sha256(s) {
+  return createHash('sha256').update(s).digest('hex')
+}
+
+function dshHome() {
+  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+}
+
+function sessionFile() {
+  return path.join(dshHome(), 'blazehub', 'session.json')
+}
+
+async function loadSession() {
+  try {
+    const raw = await fs.readFile(sessionFile(), 'utf8')
+    const obj = JSON.parse(raw)
+    if (obj && typeof obj === 'object') return obj
+  } catch {}
+  return null
+}
+
+async function saveSession(obj) {
+  try {
+    const file = sessionFile()
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await fs.writeFile(file, JSON.stringify(obj, null, 2), { mode: 0o600 })
+  } catch (e) {
+    console.warn('[blazehub] 保存会话缓存失败:', e && e.message)
+  }
+}
+
+async function clearSession() {
+  try {
+    await fs.unlink(sessionFile())
+  } catch {}
+}
+
+function publicUser(u) {
+  if (!u) return null
+  return {
+    id: u.id,
+    name: u.name || '',
+    avatar: u.avatar || '',
+    contact: u.contact || '',
+  }
+}
+
+function clientMeta() {
+  const platform = process.platform === 'darwin' ? 'desktop-mac'
+    : process.platform === 'win32' ? 'desktop-win'
+      : 'desktop-linux'
+  let locale = 'zh-CN'
+  try {
+    locale = Intl.DateTimeFormat().resolvedOptions().locale || locale
+  } catch {}
+  return {
+    version: CLIENT_VERSION,
+    platform,
+    locale,
+    timezone_offset_s: -new Date().getTimezoneOffset() * 60,
+  }
+}
+
+async function fetchJSON(url, opts = {}) {
+  const { timeout = 12000, ...init } = opts
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout) })
+    const text = await res.text()
+    let data = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {}
+    return { ok: res.ok, status: res.status, data }
+  } catch (e) {
+    const msg = e && e.name === 'TimeoutError' ? '请求超时' : (e && e.message) || 'fetch failed'
+    return { ok: false, status: 0, data: null, network: true, error: msg }
+  }
+}
+
+function sendJSON(res, status, obj) {
+  if (res.writableEnded) return
+  const body = JSON.stringify(obj)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+async function readJSON(req, limit = 64 * 1024) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw new Error('request body too large')
+    chunks.push(chunk)
+  }
+  if (!chunks.length) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+export function apply(ctx, config = {}) {
+  const serverUrl = String(config.serverUrl || 'http://127.0.0.1:8899').replace(/\/+$/, '')
+
+  async function readDshAccount() {
+    let acct = null
+    try {
+      acct = typeof ctx.get === 'function' ? ctx.get('deepseekAccount') : ctx.deepseekAccount
+    } catch {}
+    if (!acct || typeof acct.getPlatformSession !== 'function') {
+      return { service: false, session: null }
+    }
+    try {
+      const session = await acct.getPlatformSession()
+      return { service: true, session: session || null }
+    } catch (e) {
+      return { service: true, session: null, error: (e && e.message) || 'getPlatformSession failed' }
+    }
+  }
+
+  let inflight = null
+
+  async function ensureBound(force = false) {
+    if (inflight) {
+      if (!force) return inflight
+      try { await inflight } catch {}
+    }
+    inflight = doEnsureBound(force).finally(() => { inflight = null })
+    return inflight
+  }
+
+  async function doEnsureBound(force) {
+    const { service, session } = await readDshAccount()
+    if (!service) {
+      return { bound: false, reason: 'no_dsh_account', message: '当前 DSH 未提供账号服务，无法绑定 DeepSeek 账号。' }
+    }
+    if (!session || !session.token) {
+      return { bound: false, reason: 'dsh_signed_out', message: '请先在 DSH 中登录 DeepSeek 账号，然后点击“重新绑定”。' }
+    }
+    const dshToken = String(session.token)
+    if (dshToken.startsWith('dsh_mock_')) {
+      return { bound: false, reason: 'dsh_token_invalid', message: 'DSH 当前为开发/未登录凭据，请在 DSH 中登录 DeepSeek 账号。' }
+    }
+    const dshHash = sha256(dshToken)
+    const saved = await loadSession()
+
+    if (!force && saved && saved.serverUrl === serverUrl && saved.dshHash === dshHash && saved.token) {
+      const me = await fetchJSON(serverUrl + '/api/auth/me', {
+        headers: { Authorization: 'Bearer ' + saved.token },
+        timeout: 8000,
+      })
+      if (me.ok && me.data && me.data.user) {
+        return {
+          bound: true,
+          user: publicUser(me.data.user),
+          favorites_count: me.data.favorites_count || 0,
+          source: 'cache',
+        }
+      }
+      if (me.network) {
+        return { bound: false, reason: 'server_unreachable', message: '无法连接 BlazeHub 服务：' + me.error }
+      }
+      // 令牌失效（401）或其他异常：清除缓存后重新绑定
+      await clearSession()
+      if (!me.ok && me.status !== 401) {
+        return { bound: false, reason: 'server_error', message: 'BlazeHub 服务返回异常（HTTP ' + me.status + '）' }
+      }
+    }
+
+    const resp = await fetchJSON(serverUrl + '/api/auth/dsh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dsh_token: dshToken, client: clientMeta(), device: os.hostname() }),
+      timeout: 20000,
+    })
+    if (!resp.ok || !resp.data || !resp.data.token) {
+      let reason = 'bind_failed'
+      let message = '账号绑定失败（HTTP ' + resp.status + '）'
+      if (resp.network) {
+        reason = 'server_unreachable'
+        message = '无法连接 BlazeHub 服务：' + resp.error
+      } else if (resp.status === 401) {
+        reason = 'dsh_token_invalid'
+        message = (resp.data && resp.data.message) || 'DSH 登录已失效，请在 DSH 中重新登录 DeepSeek 账号'
+      } else if (resp.status === 502) {
+        reason = 'platform_verify_failed'
+        message = (resp.data && resp.data.message) || '校验 DSH 登录失败，请稍后重试'
+      } else if (resp.data && resp.data.message) {
+        message = resp.data.message
+      }
+      return { bound: false, reason, message }
+    }
+    const user = publicUser(resp.data.user)
+    await saveSession({
+      serverUrl,
+      token: resp.data.token,
+      dshHash,
+      user,
+      updatedAt: new Date().toISOString(),
+    })
+    return {
+      bound: true,
+      user,
+      favorites_count: resp.data.favorites_count || 0,
+      source: 'fresh',
+    }
+  }
+
+  // 带用户令牌访问后端：令牌失效时自动用当前 DSH 登录态重新绑定一次
+  async function withUser(pathAndQuery, init = {}, retry = true) {
+    let bound = await ensureBound(false)
+    if (!bound.bound) return { boundFailed: bound }
+    let saved = await loadSession()
+    if (!saved || !saved.token) {
+      bound = await ensureBound(true)
+      if (!bound.bound) return { boundFailed: bound }
+      saved = await loadSession()
+      if (!saved || !saved.token) {
+        return { boundFailed: { bound: false, reason: 'bind_failed', message: '账号绑定失败，请重试' } }
+      }
+    }
+    const headers = { ...(init.headers || {}), Authorization: 'Bearer ' + saved.token }
+    let r = await fetchJSON(serverUrl + pathAndQuery, { ...init, headers })
+    if (r.status === 401 && retry) {
+      await clearSession()
+      const again = await ensureBound(true)
+      if (!again.bound) return { boundFailed: again }
+      saved = await loadSession()
+      if (saved && saved.token) {
+        r = await fetchJSON(serverUrl + pathAndQuery, {
+          ...init,
+          headers: { ...(init.headers || {}), Authorization: 'Bearer ' + saved.token },
+        })
+      }
+    }
+    return r
+  }
+
+  function statusPayload(bound) {
+    return {
+      serverUrl,
+      bound: !!bound.bound,
+      reason: bound.reason || '',
+      message: bound.message || '',
+      user: bound.user || null,
+      favorites_count: bound.favorites_count || 0,
+    }
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url || '/', 'http://dsh.local')
+    const sub = url.pathname.slice('/blazehub'.length).replace(/\/+$/, '') || '/'
+    const method = (req.method || 'GET').toUpperCase()
+
+    if ((sub === '/status' || sub === '/') && method === 'GET') {
+      const bound = await ensureBound(false)
+      return sendJSON(res, 200, statusPayload(bound))
+    }
+
+    if (sub === '/rebind' && method === 'POST') {
+      const bound = await ensureBound(true)
+      return sendJSON(res, 200, statusPayload(bound))
+    }
+
+    if (sub === '/plugins' && method === 'GET') {
+      const qp = new URLSearchParams()
+      for (const key of ['q', 'category', 'source', 'sort', 'page', 'size']) {
+        const v = url.searchParams.get(key)
+        if (v !== null) qp.set(key, v)
+      }
+      const r = await fetchJSON(serverUrl + '/api/plugins?' + qp.toString())
+      if (!r.ok) {
+        return sendJSON(res, r.network ? 502 : r.status, {
+          error: r.network ? 'server_unreachable' : 'upstream_error',
+          message: r.network ? '无法连接 BlazeHub 服务：' + r.error : 'BlazeHub 服务返回异常',
+        })
+      }
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/categories' && method === 'GET') {
+      const qp = new URLSearchParams()
+      const source = url.searchParams.get('source')
+      if (source) qp.set('source', source)
+      const r = await fetchJSON(serverUrl + '/api/categories?' + qp.toString())
+      if (!r.ok) return sendJSON(res, r.network ? 502 : r.status, { error: 'upstream_error', message: '获取分类失败' })
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/sources' && method === 'GET') {
+      const r = await fetchJSON(serverUrl + '/api/sources')
+      if (!r.ok) return sendJSON(res, r.network ? 502 : r.status, { error: 'upstream_error', message: '获取数据源失败' })
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/favorites' && method === 'GET') {
+      const qp = new URLSearchParams()
+      for (const key of ['q', 'page', 'size']) {
+        const v = url.searchParams.get(key)
+        if (v !== null) qp.set(key, v)
+      }
+      const r = await withUser('/api/favorites?' + qp.toString())
+      if (r.boundFailed) {
+        return sendJSON(res, 401, {
+          error: 'not_bound',
+          reason: r.boundFailed.reason || '',
+          message: r.boundFailed.message || '未绑定 DSH 账号',
+        })
+      }
+      if (r.network) return sendJSON(res, 502, { error: 'server_unreachable', message: '无法连接 BlazeHub 服务：' + r.error })
+      if (!r.ok) return sendJSON(res, r.status || 500, r.data || { error: 'upstream_error', message: '读取收藏失败' })
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/favorites' && method === 'POST') {
+      let body
+      try {
+        body = await readJSON(req)
+      } catch (e) {
+        return sendJSON(res, 400, { error: 'bad_request', message: '请求格式错误' })
+      }
+      const key = body && typeof body.key === 'string' ? body.key.trim() : ''
+      const action = body && typeof body.action === 'string' ? body.action : 'toggle'
+      if (!key) return sendJSON(res, 400, { error: 'bad_request', message: '缺少插件 key' })
+      const r = await withUser('/api/favorites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key, action }),
+      })
+      if (r.boundFailed) {
+        return sendJSON(res, 401, {
+          error: 'not_bound',
+          reason: r.boundFailed.reason || '',
+          message: r.boundFailed.message || '未绑定 DSH 账号',
+        })
+      }
+      if (r.network) return sendJSON(res, 502, { error: 'server_unreachable', message: '无法连接 BlazeHub 服务：' + r.error })
+      if (!r.ok) return sendJSON(res, r.status || 500, r.data || { error: 'upstream_error', message: '收藏操作失败' })
+      return sendJSON(res, 200, r.data)
+    }
+
+    return sendJSON(res, 404, { error: 'not_found', message: '未知接口' })
+  }
+
+  const route = {
+    kind: 'prefix',
+    path: '/blazehub',
+    handler: (req, res) => {
+      Promise.resolve(handle(req, res)).catch((e) => {
+        console.warn('[blazehub] 请求处理失败:', e && e.message)
+        sendJSON(res, 500, { error: 'internal_error', message: '内部错误' })
+      })
+    },
+  }
+
+  let webServer = null
+  try {
+    webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : ctx.webServer
+  } catch {}
+  if (!webServer || typeof webServer.register !== 'function') {
+    console.warn('[blazehub] 未找到 webServer，跳过 HTTP 接口注册')
+    return
+  }
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => webServer.register(route))
+  } else {
+    const dispose = webServer.register(route)
+    if (typeof ctx.on === 'function') ctx.on('dispose', dispose)
+  }
+  // 提前预热绑定（不阻塞启动）
+  ensureBound(false).catch(() => {})
+  console.log('[blazehub] 已加载，市场地址: ' + serverUrl)
+}

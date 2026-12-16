@@ -1,0 +1,53 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8899,
+  "base_url": "http://127.0.0.1:8899",
+  "data_dir": "./data",
+  "site": {
+    "name": "BlazeHub 插件市场",
+    "description": "多源同步的 DSH 插件市场，详情与安装均走本站",
+    "announcement": ""
+  },
+  "mysql": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "blazehub",
+    "password": "change-me",
+    "database": "blazehub",
+    "charset": "utf8mb4"
+  },
+  "sync": {
+    "auto_on_start": true,
+    "default_interval_s": 21600,
+    "mirror_batch": 20,
+    "mirror_interval_s": 30
+  },
+  "manual_source": "手动新增",
+  "dsh_auth": {
+    "platform_origin": "https://platform.deepseek.com",
+    "allow_loopback_http": false,
+    "client_version": "0.3.0-rc.2",
+    "http_timeout_s": 15
+  },
+  "sources": [
+    {
+      "name": "Awesome DSH Plugin（全量 catalog）",
+      "type": "catalog",
+      "url": "https://awesome-dsh-plugin.com/plugins.json",
+      "enabled": true,
+      "priority": 10,
+      "interval_s": 21600
+    },
+    {
+      "name": "DSH Plugin Catalog（format-1 镜像）",
+      "type": "catalog",
+      "url": "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json",
+      "enabled": true,
+      "priority": 5,
+      "interval_s": 21600
+    }
+  ],
+  "featured": [],
+  "hidden": [],
+  "overrides": {}
+}

@@ -1,0 +1,238 @@
+# BlazeHub
+
+面向 DeepSeek Harness（DSH）的**自建插件市场**：把多个数据源的插件**同步数据**到你自己的 MySQL（不是跳转），详情、下载、安装全部走你自己的站点，插件包本地镜像。
+
+**没有管理后台。数据源、站点信息、精选/下架/人工编辑、同步策略——全部写在一个 `config.json` 里，改完自动热加载生效，无需重启。**
+
+## 四件事怎么落地
+
+| 需求 | 实现 |
+|---|---|
+| 同步数据，不是跳转 | 定时把 `config.json` 里的数据源拉到你自己的 MySQL，去重合并 |
+| 无后台，配置化管理 | 数据源 / 站点名 / 精选 / 下架 / 字段覆盖 / 同步间隔，全在 `config.json` |
+| 详情走我的 | 独立网站 `/detail.html`，图标/截图经本站 `/api/media` 缓存，浏览器不碰源站 |
+| 按数据源切换 | 首页顶部「数据源」菜单列出各源及插件数，点击只看该源；详情页显示来源标签并可反查 |
+| 安装走我的 | 制品（npm tarball / GitHub 归档）镜像到本地，`/api/install/:key` 生成脚本，从本站下载 |
+
+技术栈：Go 1.24 + MySQL（`go-sql-driver/mysql`）+ 无构建的原生 HTML/CSS/JS。
+
+## 快速开始
+
+### 本机
+
+```bash
+# 1. MySQL 8（密码换成你自己的）
+docker run -d --name blazehub-mysql \
+  -e MYSQL_ROOT_PASSWORD=<你的root密码> -e MYSQL_DATABASE=blazehub \
+  -e MYSQL_USER=blazehub -e MYSQL_PASSWORD=<你的应用密码> -p 3306:3306 mysql:8.0
+
+# 2. 复制配置模板并编辑（config.json 已加入 .gitignore，不随仓库提交）
+cp config.example.json config.json
+# 编辑 config.json：数据源、站点、MySQL 连接（密码与上一步一致）
+
+# 3. 构建运行
+go build -o blazehub-server ./cmd/server
+./blazehub-server -config ./config.json
+```
+
+访问 <http://127.0.0.1:8899/>。
+
+### Docker Compose（推荐）
+
+```bash
+cp .env.example .env        # 编辑 .env，填入 MySQL root/应用密码与对外地址
+./scripts/pack-plugin.sh "$BLAZEHUB_BASE_URL"   # 让站点可分发客户端插件（可选）
+docker compose up -d --build
+```
+
+> 镜像内只带脱敏的 `config.example.json`，容器部署时由 `BLAZEHUB_*` 环境变量覆盖 `listen` / `port` / `base_url` / `data_dir` / `mysql.*`（优先级高于 `config.json`），密钥不必写进文件或镜像。
+> 如果要让用户从 DSH 界面安装客户端插件，请在构建前先执行 `./scripts/pack-plugin.sh "$BLAZEHUB_BASE_URL"`（把带公网 `serverUrl` 的 `.tgz` 生成到 `web/plugin/`，再随镜像打进 `/app/web/plugin/`）。
+
+## 配置化的一切（config.json 说明）
+
+> 仓库只提交脱敏模板 `config.example.json`；真实 `config.json`、`.env` 已加入 `.gitignore`，不会被提交。部署时也可用 `BLAZEHUB_LISTEN` / `BLAZEHUB_PORT` / `BLAZEHUB_BASE_URL` / `BLAZEHUB_DATA_DIR` / `BLAZEHUB_MYSQL_HOST` / `BLAZEHUB_MYSQL_PORT` / `BLAZEHUB_MYSQL_USER` / `BLAZEHUB_MYSQL_PASSWORD` / `BLAZEHUB_MYSQL_DATABASE` 覆盖对应项（优先级高于配置文件）。
+
+```jsonc
+{
+  "listen": "127.0.0.1", "port": 8899,
+  "base_url": "http://127.0.0.1:8899",   // 对外地址，用于生成安装脚本
+  "data_dir": "./data",                  // 制品/图标本地缓存
+
+  "site": { "name": "…", "description": "…", "announcement": "…" },
+
+  "mysql": { "host": "…", "port": 3306, "user": "…", "password": "…", "database": "…", "charset": "utf8mb4" },
+
+  "sync": {
+    "auto_on_start": true,          // 启动时同步一次
+    "default_interval_s": 21600,    // 源默认同步间隔（秒）
+    "mirror_batch": 20,             // 每轮镜像制品数
+    "mirror_interval_s": 30         // 制品镜像轮间隔（秒）
+  },
+
+  "sources": [                      // 数据源（替代原后台 CRUD）
+    { "name": "…", "type": "catalog", "url": "https://…/plugins.json",
+      "enabled": true, "priority": 10, "interval_s": 21600, "token": "" }
+    // type: catalog | github | custom
+  ],
+
+  "featured": ["owner/repo", …],    // 精选插件 key 列表
+  "hidden":   ["owner/repo", …],    // 下架插件 key（不对外展示）
+  "overrides": {                    // 按 key 人工覆盖展示字段（最高优先级，不被同步覆盖）
+    "owner/repo": { "title": "…", "description": "…", "category": "…" }
+  },
+
+  "dsh_auth": {                     // DSH 账号绑定校验（热加载）
+    "platform_origin": "https://platform.deepseek.com",
+    "allow_loopback_http": false,   // 仅本地 mock 调试时允许 http://127.0.0.1
+    "client_version": "0.3.0-rc.2",
+    "http_timeout_s": 15
+  }
+}
+```
+
+**改配置的生效方式**：服务每 5 秒检测文件 mtime，变更即热加载；`featured`/`hidden`/`overrides` 会在下一个 15 秒调度周期内应用到数据库，无需重新同步全量也无需重启。数据源增删改后，下次调度按新配置同步。
+
+去重键 = `owner/repo`（回退 npm 包名）。多个源按 `priority` 合并，数值大的字段优先。
+
+## 数据源
+
+默认两个（可按需改 `sources`）：
+- `https://awesome-dsh-plugin.com/plugins.json` — 全量 catalog（约 1.5 万条）
+- `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` — format-1 索引镜像（约 8 千条）
+
+类型：
+- **catalog**：兼容上面两种 JSON 结构
+- **github**：`topic:dsh-plugin`（需 `token` 或环境变量 `GITHUB_TOKEN`）
+- **custom**：任意同结构 `index.json` URL
+
+## 数据源标签与切换
+
+每个插件会记录它来自哪些数据源（存在 `plugin_sources` 关联表，同步该源时先清旧关联再写入，保证准确）。
+
+- 首页顶部「数据源」菜单自动列出所有源及收录数量，点「全部来源」看全量，点某个源只看该源插件；可与搜索、分类、排序叠加。
+- 详情页「同步来源」区显示该插件的来源标签，点击可反查该源的全部插件。
+- 新增数据源配置后，同步完成即自动出现在菜单里；删除源配置后其关联随下次同步清除。
+
+相关 API：`/api/sources`（源+数量，始终包含「手动新增」）、`/api/plugins?source=<源名>`、详情里的 `source_tags`。
+手动提交的插件统一归到独立数据源「手动新增」，名称由 `config.json` 的 `manual_source` 控制（热加载生效）。
+
+## 提交插件（填 GitHub 地址即可）
+
+首页和详情页顶栏的「提交插件」按钮打开弹窗，填 GitHub 仓库地址后提交：
+
+- 支持完整链接 `https://github.com/owner/repo`、`github.com/owner/repo`、`owner/repo`、`git@github.com:owner/repo.git`
+- 后端调用 GitHub API 读取仓库信息（名称/描述/Stars/topics/默认分支），并尝试读取 `package.json` 获取 npm 包名、版本、关键词、描述与图标
+- 没有 `package.json` 时，锁定最新 commit（短 sha 作版本号），制品回退为 GitHub 源码归档
+- 新插件写入 `plugins`/`versions`，来源标签统一记为「手动新增」数据源（通过 `config.json` 的 `manual_source` 可改名称），并在后台立即镜像制品，完成后详情页自动刷新出「一键安装」
+- 同一仓库重复提交不会重复入库，只补「手动新增」来源标签并直接跳到详情页；已收录的插件手动提交后也会出现在「手动新增」数据源中
+- 提交记录存在 `submissions` 表（`repo_url`/`plugin_key`/`status`/`message`/`client_ip`/`created_at`）
+
+接口：`POST /api/submit`，body `{ "url": "https://github.com/owner/repo" }`。返回 `{ key, title, version, existing, message }`。
+GitHub 未认证 API 有 60 次/小时限制；在 `config.json` 的任意 `type:"github"` 数据源里填 `token` 或设置 `GITHUB_TOKEN` 环境变量可提高配额。
+
+## 安装链路（都走本站）
+
+详情页「一键安装」给出：
+
+```sh
+curl -fsSL "<本站>/api/install/<key>?profile=web" | sh
+```
+
+脚本由本站生成，从 `<本站>/api/artifacts/<id>/download` 下载制品后调用 `dsh plugin add <tgz>`——不访问源站。
+
+## DSH 客户端插件：账号绑定 + 收藏跨机器同步
+
+`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。
+
+### 安装
+
+**方式 A：本地目录（开发 / 本机）**
+
+在 DSH 桌面端「设置 → 插件 → 添加插件」里直接填插件目录的绝对路径（无需退出）：
+
+```
+/path/to/blazehub/plugin
+```
+
+或命令行（先完全退出 DSH 桌面端）：
+
+```bash
+DSH_CLI="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+"$DSH_CLI" plugin --profile desktop add link:/path/to/blazehub/plugin
+```
+
+**方式 B：公网分发（推荐给其他用户）**
+
+DSH 安装器支持 npm 包名、GitHub 仓库地址、`.tgz` 压缩包 URL，之前发布的站点自己就能托管插件包：
+
+```bash
+# 1. 把插件里的默认 serverUrl 写成你的公网地址并打包
+./scripts/pack-plugin.sh https://你的域名
+# 产出 web/plugin/blazehub-client-2.0.0.tgz 和固定地址的 blazehub-client-latest.tgz，
+# 这两个文件位于站点静态目录 web/plugin/，会随站点以
+# https://你的域名/plugin/blazehub-client-latest.tgz 提供下载。
+```
+
+```bash
+# 2. 测试压缩包 URL 可访问（应返回 200）
+curl -I https://你的域名/plugin/blazehub-client-latest.tgz
+```
+
+用户在 DSH 桌面端「设置 → 插件 → 添加插件」粘贴下面这个地址即可安装（或命令行 `dsh plugin --profile desktop add <地址>`）：
+
+```
+https://你的域名/plugin/blazehub-client-latest.tgz
+```
+
+- 站内一键获取：首页与详情页顶栏都有「安装市场插件」按钮，弹窗会展示当前站点的插件包地址（附带版本号，来自打包脚本生成的 `web/plugin/version.json`），可以「一键复制地址」或直接「下载安装包」，按弹窗里的三步操作即可。
+- 打包脚本会改写 `plugin/cordis.patch.yml` 的 `serverUrl` 并写入压缩包；公网包**必须**用公网地址重新执行脚本生成，不要直接复用 `127.0.0.1:8899` 的本地包。
+- 版本升级：改 `plugin/package.json` 的 `version` 后重新执行 `./scripts/pack-plugin.sh https://你的域名`；`latest.tgz` 地址不变，用户重新安装即可。
+- 站点地址与插件默认不一致时，可在用户 profile 的 `cordis.patch.yml` 覆盖：
+
+  ```yaml
+  - id: blazehub
+    config:
+      serverUrl: https://你的域名
+  ```
+
+- 公网部署要求：站点建议 HTTPS；服务器需要能出网访问 `dsh_auth.platform_origin`（默认 `https://platform.deepseek.com`）以校验 DSH 登录态，`dsh_auth.allow_loopback_http` 保持 `false`。
+- 也可以不用自托管：把 `plugin/` 发布到 npm 后在对话框填包名；或推到 GitHub 仓库后填仓库地址（仓库根目录需是插件包）。
+- 安装器会把 `blazehub-client` 写入用户 profile 的 `dependencies` 与 `dsh.profile.bundles`，并应用 `plugin/cordis.patch.yml`；装完按提示重启 DSH。
+- 卸载：`"$DSH_CLI" plugin --profile desktop remove blazehub-client`，或在 DSH 插件页卸载。
+- 通过本市场详情页 `/api/install/:key` 安装的是列表里的普通插件，与本客户端插件无关。
+
+### 绑定与收藏原理
+
+1. Host 半插件通过 DSH 账号服务读取当前登录凭据（`getPlatformSession()`），交给本站 `POST /api/auth/dsh`。
+2. 本站带着该凭据向 `dsh_auth.platform_origin` 的 `/auth-api/v0/users/current` 校验，拿到平台用户 ID（`biz_data.id`）后写入 `users` 表（按 `dsh_user_id` 唯一）。
+3. 校验通过后签发本站会话令牌（只存 SHA-256 到 `user_tokens`），Host 半缓存到 `$DSH_HOME/blazehub/session.json`；令牌失效时自动用当前 DSH 登录态重新绑定。
+4. 收藏写入 `favorites(user_id, plugin_id)`；另一台机器安装同一插件并登录同一 DeepSeek 账号时，因为平台用户 ID 相同，会自动映射到同一 `users` 行，收藏即恢复。
+5. 若当前 DSH 未登录 DeepSeek，面板显示提示和「重新绑定」按钮；若平台校验被限流/不可达，会提示稍后重试。
+6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板只做浏览、搜索、来源/分类筛选和收藏，详情/安装跳转本站 `detail.html`。
+
+### 插件注册的同源接口（需 DSH 已认证 Cookie，插件内部使用）
+
+- `GET /blazehub/status`、`POST /blazehub/rebind`：绑定状态 / 强制重新绑定
+- `GET /blazehub/plugins?q=&category=&source=&sort=&page=&size=`、`GET /blazehub/categories?source=`、`GET /blazehub/sources`：本站数据的只读代理
+- `GET /blazehub/favorites?q=&page=&size=`、`POST /blazehub/favorites {key, action}`：收藏列表与增删
+
+## API
+
+公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
+
+账号与收藏（`Authorization: Bearer <token>`）：
+- `POST /api/auth/dsh`：body `{ dsh_token, client?, device? }`，用 DSH 登录凭据换取本站令牌；token 失效返回 401 `dsh_token_invalid`，平台校验失败返回 502 `platform_verify_failed`
+- `GET /api/auth/me`：当前绑定用户与收藏数
+- `POST /api/auth/logout`：注销本站令牌
+- `GET /api/favorites?q=&page=&size=`：我的收藏列表（含 `keys`、`total`、`user`）
+- `POST /api/favorites`：body `{ key, action?: "toggle" | "add" | "remove" }`，返回 `{ key, plugin_id, favorited, total }`
+
+## 已知限制
+
+- 首次全量同步约 2.3 万条，采用批量事务，数秒内完成。
+- GitHub 搜索单次上限 1000 条/分页，需 Token；限流时保留已抓部分。
+- 制品镜像受源站网络影响；GitHub 源国内自动尝试加速代理。
+
+## License
+
+代码 MIT。所同步的插件元数据与制品归各自作者，请遵守其许可。

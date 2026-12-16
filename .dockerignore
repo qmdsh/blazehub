@@ -1,0 +1,16 @@
+# Git 与本地开发痕迹
+.git
+.gitignore
+.workbuddy
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# 本机真实配置（含密码）、运行时数据、旧数据库文件
+config.json
+data
+blazehub-server
+
+# 插件打包产物在部署时需要，保留 web/plugin

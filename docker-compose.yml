@@ -1,0 +1,45 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: blazehub-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先设置 MYSQL_ROOT_PASSWORD（见 .env.example）}
+      MYSQL_DATABASE: blazehub
+      MYSQL_USER: blazehub
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先设置 MYSQL_PASSWORD（见 .env.example）}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "3306:3306"
+
+  blazehub:
+    build: .
+    container_name: blazehub
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      BLAZEHUB_LISTEN: 0.0.0.0
+      BLAZEHUB_PORT: "8787"
+      BLAZEHUB_BASE_URL: ${BLAZEHUB_BASE_URL:-http://127.0.0.1:8787}
+      BLAZEHUB_MYSQL_HOST: mysql
+      BLAZEHUB_MYSQL_PORT: "3306"
+      BLAZEHUB_MYSQL_USER: blazehub
+      BLAZEHUB_MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先设置 MYSQL_PASSWORD（见 .env.example）}
+      BLAZEHUB_MYSQL_DATABASE: blazehub
+      BLAZEHUB_DATA_DIR: /app/data
+    volumes:
+      - app-data:/app/data
+    ports:
+      - "8787:8787"
+
+volumes:
+  mysql-data:
+  app-data:

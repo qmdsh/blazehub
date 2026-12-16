@@ -1,0 +1,20 @@
+# 二进制
+blazehub-server
+
+# 本机真实配置（含数据库密码等），只提交模板 config.example.json
+config.json
+.env
+.env.local
+
+# 运行时数据（制品/图标缓存/本地数据库文件）
+data/
+
+# 客户端插件打包产物（由 scripts/pack-plugin.sh 生成）
+web/plugin/*.tgz
+web/plugin/version.json
+
+# 工作区记忆与本地笔记（不对外）
+.workbuddy/
+
+.DS_Store
+*.log
