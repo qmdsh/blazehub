@@ -826,6 +826,51 @@ export function apply(ctx, config = {}) {
       return sendJSON(res, 200, r.data)
     }
 
+    if (sub === '/media' && method === 'GET') {
+      const u = (url.searchParams.get('u') || '').trim()
+      if (!/^https?:\/\//i.test(u)) return sendJSON(res, 400, { error: 'bad_request', message: '无效图片地址' })
+      let r
+      try {
+        r = await fetch(`${serverUrl}/api/media?u=${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(20000) })
+      } catch {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('图片加载失败')
+        return
+      }
+      if (!r.ok) {
+        res.writeHead(r.status === 404 ? 404 : 502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('图片加载失败')
+        return
+      }
+      const ct = String(r.headers.get('content-type') || '')
+      if (!/^image\//i.test(ct)) {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('不支持的图片格式')
+        return
+      }
+      let buf
+      try {
+        buf = Buffer.from(await r.arrayBuffer())
+      } catch {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('图片加载失败')
+        return
+      }
+      if (!buf.length || buf.length > 12 * 1024 * 1024) {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('图片为空或过大')
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': ct,
+        'Content-Length': String(buf.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      res.end(buf)
+      return
+    }
+
     if (sub === '/installed' && method === 'GET') {
       const info = await profileInfo()
       return sendJSON(res, 200, { installed: info.installed, profile: info.name, has_manager: info.hasManager })

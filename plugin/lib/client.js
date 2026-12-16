@@ -121,6 +121,17 @@ var CSS = [
   ".bh-modal{width:min(720px,100%);max-height:min(780px,calc(100vh - 44px));display:flex;flex-direction:column;overflow:hidden;border-radius:18px;background:" + C.panel + ";border:1px solid " + C.borderStrong + ";box-shadow:0 24px 80px rgba(0,0,0,.42);color:" + C.text + "}",
   ".bh-mhead{padding:22px 24px 14px;display:flex;gap:14px;align-items:flex-start;flex:none}",
   ".bh-mtitle{font-size:18px;font-weight:700;line-height:1.35;word-break:break-word}",
+  ".bh-micon{position:relative;width:54px;height:54px;border-radius:15px;overflow:hidden;flex:none;border:1px solid " + C.border + "}",
+  ".bh-micon-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:750;font-size:21px}",
+  ".bh-micon-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;background:" + C.bg + "}",
+  ".bh-shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}",
+  "@media (max-width:560px){.bh-shots{grid-template-columns:minmax(0,1fr)}}",
+  ".bh-shot{padding:0;border:1px solid " + C.border + ";border-radius:10px;overflow:hidden;background:" + C.bg + ";cursor:zoom-in;display:flex;align-items:center;justify-content:center;aspect-ratio:16/10;min-width:0;transition:border-color .15s}",
+  ".bh-shot:hover{border-color:" + C.borderStrong + "}",
+  ".bh-shot img{width:100%;height:100%;object-fit:cover;display:block}",
+  ".bh-lightbox{position:fixed;inset:0;z-index:1300;background:rgba(5,7,12,.88);display:flex;align-items:center;justify-content:center;padding:26px;cursor:zoom-out}",
+  ".bh-lightbox img{max-width:100%;max-height:100%;object-fit:contain;border-radius:12px;display:block;box-shadow:0 24px 80px rgba(0,0,0,.55)}",
+  ".bh-lightbox-x{position:fixed;top:16px;right:18px;width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.42);color:#fff;font-size:19px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;font-family:inherit}",
   ".bh-modal-x{width:30px;height:30px;border-radius:9px;border:1px solid " + C.border + ";background:transparent;color:" + C.sub + ";font-size:17px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none;transition:background .15s,color .15s}",
   ".bh-modal-x:hover{background:" + C.bg3 + ";color:" + C.text + "}",
   ".bh-mbody{padding:0 24px 16px;overflow-y:auto;min-height:0;flex:1}",
@@ -177,6 +188,12 @@ function Badge(props) {
   }, props.children);
 }
 
+function mediaProxyUrl(u) {
+  u = String(u || "").trim();
+  if (!/^https?:\/\//i.test(u)) return "";
+  return "/blazehub/media?u=" + encodeURIComponent(u);
+}
+
 function MarketPage() {
   var statusState = useState({ loading: true, bound: false, data: null });
   var status = statusState[0], setStatus = statusState[1];
@@ -218,6 +235,8 @@ function MarketPage() {
   var installed = installedState[0], setInstalled = installedState[1];
   var modalState = useState(null);
   var modal = modalState[0], setModal = modalState[1];
+  var shotState = useState(null);
+  var shotView = shotState[0], setShotView = shotState[1];
   var installState = useState(null);
   var installInfo = installState[0], setInstallInfo = installState[1];
   var seqRef = useRef(0);
@@ -478,11 +497,13 @@ function MarketPage() {
     return function () { clearTimeout(t); };
   }, [query]);
 
-  // 弹窗打开时按 Esc 关闭
+  // 弹窗打开时按 Esc 关闭（优先关闭截图预览）
   useEffect(function () {
     if (!modal) return;
     function onKey(e) {
-      if (e.key === "Escape" && !(installInfo && installInfo.busy)) {
+      if (e.key !== "Escape") return;
+      if (shotView) { setShotView(null); return; }
+      if (!(installInfo && installInfo.busy)) {
         modalSeq.current++;
         setModal(null);
         setInstallInfo(null);
@@ -490,7 +511,7 @@ function MarketPage() {
     }
     window.addEventListener("keydown", onKey);
     return function () { window.removeEventListener("keydown", onKey); };
-  }, [modal && modal.key, installInfo && installInfo.busy]);
+  }, [modal && modal.key, installInfo && installInfo.busy, shotView]);
 
   async function loadList(pageNo, append) {
     var seq = ++seqRef.current;
@@ -578,6 +599,7 @@ function MarketPage() {
     var key = p && p.key;
     if (!key) return;
     var seq = ++modalSeq.current;
+    setShotView(null);
     setInstallInfo(null);
     setModal({ key: key, loading: true, error: "", data: null });
     api("/detail?key=" + encodeURIComponent(key)).then(function (d) {
@@ -592,6 +614,7 @@ function MarketPage() {
   function closeModal() {
     if (installInfo && installInfo.busy) return;
     modalSeq.current++;
+    setShotView(null);
     setModal(null);
     setInstallInfo(null);
   }
@@ -1148,6 +1171,12 @@ function MarketPage() {
     var sources = (data && data.source_tags) || [];
     var caps = [];
     try { caps = JSON.parse(p.capabilities || "[]"); } catch (e) {}
+    if (!Array.isArray(caps)) caps = [];
+    var shots = [];
+    try { shots = JSON.parse(p.screenshots || "[]"); } catch (e) {}
+    if (!Array.isArray(shots)) shots = [];
+    shots = shots.map(mediaProxyUrl).filter(Boolean).slice(0, 8);
+    var iconSrc = mediaProxyUrl(p.icon_url);
     var inst = data ? isInstalled(p) : false;
     var hasArtifact = versions.some(function (v) { return v && v.artifact_ok; });
     var latestVersion = (versions[0] && versions[0].version) || "";
@@ -1181,6 +1210,22 @@ function MarketPage() {
       body.push(h("div", { key: "desc", className: "bh-msec" },
         h("div", { className: "bh-mdesc" }, p.description || p.description_en || "暂无描述")
       ));
+      if (shots.length > 0) {
+        body.push(h("div", { key: "shots", className: "bh-msec" },
+          h("div", { className: "bh-mh" }, "截图（" + shots.length + "）"),
+          h("div", { className: "bh-shots" }, shots.map(function (u, i) {
+            return h("button", {
+              key: i, type: "button", className: "bh-shot", title: "点击查看大图", "aria-label": "查看截图 " + (i + 1),
+              onClick: function () { setShotView(u); }
+            },
+              h("img", {
+                src: u, alt: "插件截图 " + (i + 1), loading: "lazy",
+                onError: function (ev) { var b = ev.currentTarget.parentElement; if (b) b.style.display = "none"; }
+              })
+            );
+          }))
+        ));
+      }
       if (caps.length > 0) {
         body.push(h("div", { key: "caps", className: "bh-msec" },
           h("div", { className: "bh-mh" }, "能力声明"),
@@ -1247,10 +1292,17 @@ function MarketPage() {
       else modeNote = "暂无可用安装来源";
     }
 
-    return h("div", { className: "bh-modal-mask", onClick: function (e) { if (e.target === e.currentTarget) closeModal(); } },
-      h("div", { className: "bh-modal", role: "dialog", "aria-modal": "true", "aria-label": "插件详情" },
-        h("div", { className: "bh-mhead" },
-          h("div", { style: { width: 54, height: 54, borderRadius: 15, background: avatarBg(p.key || modal.key), color: "#fff", fontWeight: 750, fontSize: 21, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" } }, initialOf(p.key ? p : { key: modal.key })),
+    return [
+      h("div", { key: "modal", className: "bh-modal-mask", onClick: function (e) { if (e.target === e.currentTarget) closeModal(); } },
+        h("div", { className: "bh-modal", role: "dialog", "aria-modal": "true", "aria-label": "插件详情" },
+          h("div", { className: "bh-mhead" },
+            h("div", { className: "bh-micon" },
+              h("span", { className: "bh-micon-ph", style: { background: avatarBg(p.key || modal.key) } }, initialOf(p.key ? p : { key: modal.key })),
+              iconSrc ? h("img", {
+                className: "bh-micon-img", src: iconSrc, alt: "", loading: "lazy",
+                onError: function (ev) { ev.currentTarget.style.display = "none"; }
+              }) : null
+            ),
           h("div", { style: { flex: 1, minWidth: 0 } },
             h("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 } },
               h("div", { className: "bh-mtitle", style: { flex: 1, minWidth: 0 } }, p.title || p.name || modal.key),
@@ -1282,7 +1334,17 @@ function MarketPage() {
             : null
         )
       )
-    );
+      ),
+      shotView ? h("div", {
+        key: "lightbox", className: "bh-lightbox", onClick: function () { setShotView(null); }
+      },
+        h("img", { src: shotView, alt: "截图预览" }),
+        h("button", {
+          type: "button", className: "bh-lightbox-x", title: "关闭预览", "aria-label": "关闭预览",
+          onClick: function (ev) { ev.stopPropagation(); setShotView(null); }
+        }, "×")
+      ) : null
+    ];
   }
 
   return h("div", { className: "bh-root", style: modal ? { overflowY: "hidden" } : null },

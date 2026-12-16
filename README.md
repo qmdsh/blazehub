@@ -212,14 +212,15 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 3. 校验通过后签发本站会话令牌（只存 SHA-256 到 `user_tokens`），Host 半缓存到 `$DSH_HOME/blazehub/session.json`；令牌失效时自动用当前 DSH 登录态重新绑定。
 4. 收藏写入 `favorites(user_id, plugin_id)`；另一台机器安装同一插件并登录同一 DeepSeek 账号时，因为平台用户 ID 相同，会自动映射到同一 `users` 行，收藏即恢复。
 5. 若当前 DSH 未登录 DeepSeek，面板显示提示和「重新绑定」按钮；若平台校验被限流/不可达，会提示稍后重试。
-6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板提供浏览、搜索、来源/分类筛选、收藏、弹窗详情、本机一键安装（调用 DSH 的 `pluginManager.installBundle` 写入当前 profile）以及市场插件自身检查更新/一键更新。
+6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板提供浏览、搜索、来源/分类筛选、收藏、弹窗详情、本机一键安装（调用 DSH 的 `pluginManager.installBundle` 写入当前 profile）以及市场插件自身检查更新/一键更新。弹窗详情会展示插件图标与最多 8 张截图（如有，点击可放大预览，经本站代理缓存）；没有图片时回退为名称首字母色块。
 
 ### 插件注册的同源接口（需 DSH 已认证 Cookie，插件内部使用）
 
 - `GET /blazehub/status`、`POST /blazehub/rebind`：绑定状态 / 强制重新绑定
 - `GET /blazehub/plugins?q=&category=&source=&sort=&page=&size=`、`GET /blazehub/categories?source=`、`GET /blazehub/sources`：本站数据的只读代理
 - `GET /blazehub/favorites?q=&page=&size=`、`POST /blazehub/favorites {key, action}`：收藏列表与增删
-- `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源）
+- `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源、图标与截图地址）
+- `GET /blazehub/media?u=`：详情弹窗的图标/截图图片代理——经本站 `/api/media?u=` 下载并缓存后返回图片（校验 http(s) 与 `image/*`，单张上限 12 MB）；客户端用同源地址加载，浏览器不直接接触外链图床
 - `GET /blazehub/installed`：当前 DSH profile 已安装的依赖包名
 - `POST /blazehub/install {key}`：在本地一键安装插件——优先下载本站制品到 `$DSH_HOME/blazehub/artifacts/` 后交给 DSH `pluginManager.installBundle`；未镜像时回退到源站 spec；返回 `{ ok, message, mode, application, version, bundle, error, details }`。失败时 `details` 给出可读详情（如不兼容时：插件名@版本、要求的 DSH 版本范围、本地 DSH 版本；平台不支持时列出支持平台与当前平台；有诊断输出时附末尾几行），弹窗中展示并支持一键复制
 - `GET /blazehub/self`：市场插件自身版本自检——读取当前已安装版本、请求站点 `/plugin/version.json` 对比，返回 `{ current, latest, has_update, url, installed, can_update, error, last_update }`
