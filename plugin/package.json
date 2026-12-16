@@ -1,7 +1,7 @@
 {
   "name": "blazehub-client",
-  "version": "2.0.1",
-  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览、收藏、查看详情弹窗并一键安装插件到本地，收藏跨机器同步",
+  "version": "2.0.2",
+  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览、收藏、查看详情弹窗并一键安装插件到本地，并支持市场插件自更新，收藏跨机器同步",
   "type": "module",
   "main": "lib/index.js",
   "files": [

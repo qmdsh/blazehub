@@ -142,7 +142,7 @@ curl -fsSL "<本站>/api/install/<key>?profile=web" | sh
 
 ## DSH 客户端插件：账号绑定 + 收藏跨机器同步
 
-`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。点「详情」在面板内弹窗查看描述、能力、版本与本地镜像状态，并可直接**一键安装到本地当前 DSH profile**（优先下载本站已镜像制品；尚未镜像时自动回退到 `install_hint`/npm/GitHub 源站安装，安装结果会提示已启用或需重启 DSH）。
+`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。点「详情」在面板内弹窗查看描述、能力、版本与本地镜像状态，并可直接**一键安装到本地当前 DSH profile**（优先下载本站已镜像制品；尚未镜像时自动回退到 `install_hint`/npm/GitHub 源站安装，安装结果会提示已启用或需重启 DSH）。面板顶部还会自动对比站点的 `/plugin/version.json`，有新版本时显示「更新到 vX.Y.Z」按钮，可直接把**市场插件自身**更新到最新版。
 
 ### 安装
 
@@ -168,7 +168,7 @@ DSH 安装器支持 npm 包名、GitHub 仓库地址、`.tgz` 压缩包 URL，�
 ```bash
 # 1. 把插件里的默认 serverUrl 写成你的公网地址并打包
 ./scripts/pack-plugin.sh https://你的域名
-# 产出 web/plugin/blazehub-client-2.0.0.tgz 和固定地址的 blazehub-client-latest.tgz，
+# 产出 web/plugin/blazehub-client-2.0.2.tgz 和固定地址的 blazehub-client-latest.tgz，
 # 这两个文件位于站点静态目录 web/plugin/，会随站点以
 # https://你的域名/plugin/blazehub-client-latest.tgz 提供下载。
 ```
@@ -199,6 +199,8 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 - 也可以不用自托管：把 `plugin/` 发布到 npm 后在对话框填包名；或推到 GitHub 仓库后填仓库地址（仓库根目录需是插件包）。
 - 安装器会把 `blazehub-client` 写入用户 profile 的 `dependencies` 与 `dsh.profile.bundles`，并应用 `plugin/cordis.patch.yml`；装完按提示重启 DSH。
 - 卸载：`"$DSH_CLI" plugin --profile desktop remove blazehub-client`，或在 DSH 插件页卸载。
+- 更新：装好 2.0.2 及以上版本后，面板顶部会自动检测站点 `/plugin/version.json` 并显示「更新到 vX.Y.Z」按钮；点击后 Host 半会先移除旧版、再通过 `installBundle` 安装新版 tgz，由 DSH 热重载新插件，无需手动操作文件。旧版本（≤2.0.1）没有该按钮，需按「方式 B」重新添加一次（建议填带版本号的 `plugin/blazehub-client-2.0.2.tgz` 地址）才能用上自更新。
+- 自更新流程写入 `$DSH_HOME/blazehub/self-update.json`（`running` → `done` / `failed`），重载后新面板会读取并在顶部 toast 提示结果；安装失败时会尝试重新安装旧版本 tgz。
 - 通过本市场详情页 `/api/install/:key` 安装的是列表里的普通插件，与本客户端插件无关。
 
 ### 绑定与收藏原理
@@ -209,7 +211,7 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 3. 校验通过后签发本站会话令牌（只存 SHA-256 到 `user_tokens`），Host 半缓存到 `$DSH_HOME/blazehub/session.json`；令牌失效时自动用当前 DSH 登录态重新绑定。
 4. 收藏写入 `favorites(user_id, plugin_id)`；另一台机器安装同一插件并登录同一 DeepSeek 账号时，因为平台用户 ID 相同，会自动映射到同一 `users` 行，收藏即恢复。
 5. 若当前 DSH 未登录 DeepSeek，面板显示提示和「重新绑定」按钮；若平台校验被限流/不可达，会提示稍后重试。
-6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板提供浏览、搜索、来源/分类筛选、收藏、弹窗详情和本机一键安装（调用 DSH 的 `pluginManager.installBundle` 写入当前 profile）。
+6. 客户端面板通过同源 `/blazehub/*` 代理访问本站，不把令牌暴露给网页脚本；面板提供浏览、搜索、来源/分类筛选、收藏、弹窗详情、本机一键安装（调用 DSH 的 `pluginManager.installBundle` 写入当前 profile）以及市场插件自身检查更新/一键更新。
 
 ### 插件注册的同源接口（需 DSH 已认证 Cookie，插件内部使用）
 
@@ -219,6 +221,9 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 - `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源）
 - `GET /blazehub/installed`：当前 DSH profile 已安装的依赖包名
 - `POST /blazehub/install {key}`：在本地一键安装插件——优先下载本站制品到 `$DSH_HOME/blazehub/artifacts/` 后交给 DSH `pluginManager.installBundle`；未镜像时回退到源站 spec；返回 `{ ok, message, mode, application, version, bundle, error }`
+- `GET /blazehub/self`：市场插件自身版本自检——读取当前已安装版本、请求站点 `/plugin/version.json` 对比，返回 `{ current, latest, has_update, url, installed, can_update, error, last_update }`
+- `POST /blazehub/self-update`：更新市场插件自身——先返回 `{ ok: true, started: true, from, to }`，随后在后台 `removeBundle('blazehub-client')` + `installBundle(新版 tgz)`（tarball 来源不走 `updateBundle`），结果写入 `$DSH_HOME/blazehub/self-update.json`；无更新时返回 `{ ok: false, error: 'up_to_date' }`
+- `POST /blazehub/self-update/ack`：标记已展示更新结果（避免每次打开面板重复提示）
 
 ## API
 

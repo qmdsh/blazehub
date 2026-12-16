@@ -18,9 +18,49 @@ export const name = 'blazehub-client'
 export const inject = ['webServer']
 
 const CLIENT_VERSION = '0.3.0-rc.2'
+const PLUGIN_NAME = 'blazehub-client'
 
 function sha256(s) {
   return createHash('sha256').update(s).digest('hex')
+}
+
+// 简单的 semver 比较（支持 x.y.z 与 -pre 后缀）
+function compareVersions(a, b) {
+  const parse = (v) => String(v || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0)
+  const pa = parse(a)
+  const pb = parse(b)
+  const n = Math.max(pa.length, pb.length)
+  for (let i = 0; i < n; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0)
+    if (d !== 0) return d > 0 ? 1 : -1
+  }
+  const ra = /-/.test(String(a || ''))
+  const rb = /-/.test(String(b || ''))
+  if (ra !== rb) return ra ? -1 : 1
+  const sa = String(a || '')
+  const sb = String(b || '')
+  if (sa === sb) return 0
+  return sa > sb ? 1 : -1
+}
+
+// 读取当前正在运行的 BlazeHub 插件包版本
+async function readOwnVersion() {
+  try {
+    const raw = await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')
+    const ver = String(JSON.parse(raw).version || '')
+    if (ver) return ver
+  } catch {}
+  try {
+    const profilesDir = path.join(dshHome(), 'profiles')
+    for (const name of await fs.readdir(profilesDir)) {
+      try {
+        const raw = await fs.readFile(path.join(profilesDir, name, 'node_modules', PLUGIN_NAME, 'package.json'), 'utf8')
+        const ver = String(JSON.parse(raw).version || '')
+        if (ver) return ver
+      } catch {}
+    }
+  } catch {}
+  return ''
 }
 
 function dshHome() {
@@ -489,6 +529,165 @@ export function apply(ctx, config = {}) {
     return out
   }
 
+  // ---------------------------------------------------------------------------
+  // 市场插件更新自身（remove + install，tarball 来源无法走 updateBundle）
+  // ---------------------------------------------------------------------------
+
+  function updateStateFile() {
+    return path.join(dshHome(), 'blazehub', 'self-update.json')
+  }
+
+  async function readUpdateState() {
+    try {
+      const raw = await fs.readFile(updateStateFile(), 'utf8')
+      const obj = JSON.parse(raw)
+      return obj && typeof obj === 'object' ? obj : null
+    } catch {
+      return null
+    }
+  }
+
+  async function writeUpdateState(obj) {
+    try {
+      const file = updateStateFile()
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+      const tmp = `${file}.tmp-${process.pid}`
+      await fs.writeFile(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 })
+      await fs.rename(tmp, file)
+    } catch {}
+  }
+
+  function pluginManager() {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get('pluginManager') : null
+    } catch {
+      return null
+    }
+  }
+
+  function errorDetail(e) {
+    if (e && e.error && e.error.code) {
+      return (INSTALL_ERROR_TEXT[e.error.code] || String(e.error.code)) + (e.error.diagnostic ? '（' + String(e.error.diagnostic).slice(0, 200) + '）' : '')
+    }
+    return (e && e.message) || '未知错误'
+  }
+
+  function changeErrorText(label, r) {
+    if (!r) return label + '失败'
+    const app = r.application
+    if (app === 'applied' || app === 'overridden') return ''
+    const code = r.error && r.error.code
+    let msg = INSTALL_ERROR_TEXT[code] || ''
+    if (!msg && r.error && r.error.diagnostic) msg = String(r.error.diagnostic).split('\n')[0].slice(0, 240)
+    if (!msg) msg = code || app || '未知错误'
+    if (code === 'stop-profile' || r.restartReason === 'no-hmr') {
+      msg = '当前 DSH 运行环境未启用热更新，请重启 DSH 或在「设置 → 插件」中手动重新添加市场插件'
+    }
+    if (Array.isArray(r.pendingBuilds) && r.pendingBuilds.length) {
+      msg += '（待批准的构建脚本：' + r.pendingBuilds.join('、') + '）'
+    }
+    return label + '失败：' + msg
+  }
+
+  async function selfStatus() {
+    const current = await readOwnVersion()
+    const info = await profileInfo()
+    const pm = pluginManager()
+    let latest = ''
+    let url = ''
+    let error = ''
+    const r = await fetchJSON(serverUrl + '/plugin/version.json', { timeout: 8000 })
+    if (r.ok && r.data) {
+      latest = String(r.data.version || '')
+      if (latest) {
+        url = r.data.file ? `${serverUrl}/plugin/${String(r.data.file)}` : (r.data.url ? String(r.data.url) : `${serverUrl}/plugin/blazehub-client-${latest}.tgz`)
+      }
+    } else if (r.network) {
+      error = '无法连接 BlazeHub 服务：' + r.error
+    } else {
+      error = '检查更新失败（HTTP ' + r.status + '）'
+    }
+    if (!url) url = serverUrl + '/plugin/blazehub-client-latest.tgz'
+    const last = await readUpdateState()
+    let lastUpdate = null
+    if (last && last.status && last.status !== 'running' && !last.acked) lastUpdate = last
+    return {
+      current,
+      latest,
+      has_update: !!(latest && compareVersions(latest, current) > 0),
+      url,
+      installed: info.installed.indexOf(PLUGIN_NAME) >= 0,
+      can_update: !!(pm && typeof pm.removeBundle === 'function' && typeof pm.installBundle === 'function'),
+      profile: info.name,
+      error,
+      last_update: lastUpdate,
+    }
+  }
+
+  let selfUpdating = false
+
+  async function runSelfUpdate(pm, from, to, url) {
+    let removed = false
+    try {
+      await writeUpdateState({ status: 'running', from, to, message: '正在移除旧版本 v' + from + '…', updatedAt: new Date().toISOString() })
+      let rr
+      try {
+        rr = await pm.removeBundle(PLUGIN_NAME)
+      } catch (e) {
+        throw new Error('移除旧版本失败：' + errorDetail(e))
+      }
+      if (!rr || (rr.application !== 'applied' && rr.application !== 'overridden')) {
+        throw new Error(changeErrorText('移除旧版本', rr))
+      }
+      removed = true
+      await writeUpdateState({ status: 'running', from, to, message: '正在安装新版本 v' + to + '…', updatedAt: new Date().toISOString() })
+      let ir
+      try {
+        ir = await pm.installBundle(url, { requestId: randomUUID(), expected: { name: PLUGIN_NAME, version: to } })
+      } catch (e) {
+        throw new Error('安装新版本失败：' + errorDetail(e))
+      }
+      const okInstall = ir && (ir.application === 'applied' || ir.application === 'overridden' || ir.application === 'restart-required')
+      if (!okInstall) {
+        throw new Error(changeErrorText('安装新版本', ir))
+      }
+      const installedVer = (ir && ir.version) || to
+      const needRestart = ir.application === 'restart-required'
+      await writeUpdateState({
+        status: 'done',
+        from,
+        to: installedVer,
+        needs_restart: needRestart,
+        message: needRestart ? '新版本 v' + installedVer + ' 已安装，重启 DSH 后生效' : '市场插件已更新到 v' + installedVer,
+        finishedAt: new Date().toISOString(),
+      })
+    } catch (e) {
+      let restore = ''
+      if (removed) {
+        try {
+          const restoreUrl = `${serverUrl}/plugin/blazehub-client-${from}.tgz`
+          const rr2 = await pm.installBundle(restoreUrl, { requestId: randomUUID(), expected: { name: PLUGIN_NAME, version: from } })
+          if (rr2 && (rr2.application === 'applied' || rr2.application === 'overridden' || rr2.application === 'restart-required')) {
+            restore = '，已恢复原版本 v' + from
+          } else {
+            restore = '，恢复原版本也失败了，请在「设置 → 插件」中手动重新添加'
+          }
+        } catch {
+          restore = '，恢复原版本也失败了，请在「设置 → 插件」中手动重新添加'
+        }
+      }
+      await writeUpdateState({
+        status: 'failed',
+        from,
+        to,
+        message: ((e && e.message) || '更新失败') + restore,
+        finishedAt: new Date().toISOString(),
+      })
+    } finally {
+      selfUpdating = false
+    }
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url || '/', 'http://dsh.local')
     const sub = url.pathname.slice('/blazehub'.length).replace(/\/+$/, '') || '/'
@@ -551,6 +750,39 @@ export function apply(ctx, config = {}) {
     if (sub === '/installed' && method === 'GET') {
       const info = await profileInfo()
       return sendJSON(res, 200, { installed: info.installed, profile: info.name, has_manager: info.hasManager })
+    }
+
+    if (sub === '/self' && method === 'GET') {
+      const st = await selfStatus()
+      return sendJSON(res, 200, st)
+    }
+
+    if (sub === '/self-update/ack' && method === 'POST') {
+      const last = await readUpdateState()
+      if (last) await writeUpdateState({ ...last, acked: true })
+      return sendJSON(res, 200, { ok: true })
+    }
+
+    if (sub === '/self-update' && method === 'POST') {
+      if (selfUpdating) return sendJSON(res, 409, { ok: false, error: 'busy', message: '正在更新中，请稍候…' })
+      const pm = pluginManager()
+      if (!pm || typeof pm.removeBundle !== 'function' || typeof pm.installBundle !== 'function') {
+        return sendJSON(res, 200, { ok: false, error: 'unsupported', message: '当前 DSH 运行环境不支持自动更新，请到「设置 → 插件」中手动重新添加市场插件' })
+      }
+      const st = await selfStatus()
+      if (st.error && !st.latest) {
+        return sendJSON(res, 200, { ok: false, error: 'check_failed', message: st.error, current: st.current })
+      }
+      if (!st.has_update) {
+        return sendJSON(res, 200, { ok: false, error: 'up_to_date', message: '已是最新版本' + (st.current ? ' v' + st.current : ''), current: st.current, latest: st.latest })
+      }
+      selfUpdating = true
+      sendJSON(res, 200, { ok: true, started: true, from: st.current, to: st.latest })
+      // 先让响应写回面板，再执行更新（更新会卸载当前插件的 Host/Client）
+      setTimeout(() => {
+        runSelfUpdate(pm, st.current, st.latest, st.url).catch(() => { selfUpdating = false })
+      }, 400)
+      return
     }
 
     if (sub === '/install' && method === 'POST') {

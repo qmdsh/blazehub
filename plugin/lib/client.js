@@ -137,7 +137,9 @@ var CSS = [
   ".bh-mbtn:disabled{opacity:.6;cursor:default;filter:none}",
   ".bh-mbtn.done{background:" + C.bg3 + ";color:" + C.sub + ";opacity:1}",
   ".bh-result{margin-top:14px;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.65;border:1px solid transparent}",
-  ".bh-result .sub{display:block;margin-top:3px;font-size:11.5px;color:" + C.sub + ";word-break:break-word}"
+  ".bh-result .sub{display:block;margin-top:3px;font-size:11.5px;color:" + C.sub + ";word-break:break-word}",
+  "@keyframes bh-spin{to{transform:rotate(360deg)}}",
+  ".bh-spin{width:12px;height:12px;border-radius:50%;border:2px solid " + C.brand + ";border-top-color:transparent;display:inline-block;flex:none;animation:bh-spin .8s linear infinite}"
 ].join("\n");
 
 async function api(path, opts) {
@@ -217,6 +219,9 @@ function MarketPage() {
   var modalSeq = useRef(0);
   var toastTimer = useRef(null);
   var reboundRef = useRef(false);
+  var selfShownRef = useRef("");
+  var selfState = useState({ loading: true, data: null, busy: false, note: "", error: "" });
+  var selfInfo = selfState[0], setSelfInfo = selfState[1];
 
   function showToast(msg) {
     setToastMsg(msg);
@@ -249,6 +254,37 @@ function MarketPage() {
       setInstalled(map);
     } catch (e) {}
   }
+  async function refreshSelf() {
+    try {
+      var d = await api("/self");
+      setSelfInfo(function (s) { return Object.assign({}, s, { loading: false, data: d, error: "" }); });
+      var lu = d && d.last_update;
+      if (lu && lu.message) {
+        var tag = String(lu.finishedAt || lu.status || "");
+        if (selfShownRef.current !== tag) {
+          selfShownRef.current = tag;
+          showToast(lu.message);
+          api("/self-update/ack", { method: "POST", body: "{}" }).catch(function () {});
+        }
+      }
+    } catch (e) {
+      setSelfInfo(function (s) { return Object.assign({}, s, { loading: false, data: null, error: (e && e.message) || "检查市场插件版本失败" }); });
+    }
+  }
+  async function startSelfUpdate() {
+    if (selfInfo.busy) return;
+    setSelfInfo(function (s) { return Object.assign({}, s, { busy: true, note: "正在检查更新…", error: "" }); });
+    try {
+      var res = await api("/self-update", { method: "POST", body: "{}" });
+      if (res && res.started) {
+        setSelfInfo(function (s) { return Object.assign({}, s, { busy: true, note: "正在更新到 v" + (res.to || "最新版") + "，DSH 会自动重载市场插件…", error: "" }); });
+      } else {
+        setSelfInfo(function (s) { return Object.assign({}, s, { busy: false, note: "", error: (res && res.message) || "更新失败" }); });
+      }
+    } catch (e) {
+      setSelfInfo(function (s) { return Object.assign({}, s, { busy: false, note: "", error: (e && e.message) || "更新失败" }); });
+    }
+  }
   async function syncFavKeys() {
     try {
       var d = await api("/favorites?size=1");
@@ -279,6 +315,7 @@ function MarketPage() {
   useEffect(function () {
     refreshStatus(false);
     refreshInstalled();
+    refreshSelf();
     loadCats();
     loadSources();
   }, []);
@@ -464,6 +501,59 @@ function MarketPage() {
         h("div", { style: { fontSize: 12.5, color: C.sub, marginTop: 6 } }, "在 DSH 里浏览、收藏、一键安装插件；收藏跟当前 DeepSeek 账号走，换机器登录同一账号即可看到。")
       ),
       chip
+    );
+  }
+
+  function renderSelfBar() {
+    var d = selfInfo.data;
+    var cur = d && d.current ? "v" + d.current : "";
+    var latest = d && d.latest ? "v" + d.latest : "";
+    var hasUp = !!(d && d.has_update);
+    var smallBtn = function (label, onClick, opts) {
+      opts = opts || {};
+      return h("button", {
+        type: "button", className: "bh-btn", disabled: !!opts.disabled, onClick: onClick,
+        title: opts.title || "",
+        style: Object.assign({
+          fontSize: 11.5, padding: "4px 10px", borderRadius: 999,
+          border: "1px solid " + (opts.primary ? C.brand : C.border),
+          background: opts.primary ? C.brand : "transparent",
+          color: opts.primary ? "#fff" : C.text, whiteSpace: "nowrap", fontFamily: "inherit"
+        }, opts.style || {})
+      }, label);
+    };
+    if (selfInfo.busy) {
+      return h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, padding: "8px 12px", borderRadius: 12, border: "1px solid rgba(77,107,254,.4)", background: "rgba(77,107,254,.10)", fontSize: 12.5, color: C.text, flexWrap: "wrap" } },
+        h("span", { className: "bh-spin" }),
+        h("span", { style: { fontWeight: 600 } }, selfInfo.note || "正在更新市场插件…")
+      );
+    }
+    if (selfInfo.error) {
+      return h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, padding: "7px 12px", borderRadius: 12, border: "1px solid rgba(229,72,77,.42)", background: "rgba(229,72,77,.10)", fontSize: 12.5, color: C.err, flexWrap: "wrap" } },
+        h("span", { style: { flex: 1, minWidth: 180 } }, "更新失败：" + selfInfo.error),
+        smallBtn("重试", startSelfUpdate)
+      );
+    }
+    if (d && d.error && !hasUp) {
+      return h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, fontSize: 12, color: C.dim, flexWrap: "wrap" } },
+        h("span", null, (cur ? "市场插件 " + cur + " · " : "") + "暂时无法检查更新：" + d.error),
+        smallBtn("重试", refreshSelf)
+      );
+    }
+    if (!d) return null;
+    if (hasUp) {
+      var can = d.can_update !== false;
+      return h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, padding: "7px 12px", borderRadius: 12, border: "1px solid rgba(232,163,61,.45)", background: "rgba(232,163,61,.10)", fontSize: 12.5, flexWrap: "wrap" } },
+        h("span", { style: { flex: 1, minWidth: 180 } },
+          "市场插件 " + (cur || "未知版本") + " · 发现新版本 " + latest,
+          can ? null : h("span", { style: { color: C.dim, fontSize: 11.5 } }, "（当前环境需在「设置 → 插件」手动更新）")
+        ),
+        smallBtn("更新到 " + latest, startSelfUpdate, { primary: true, disabled: !can, title: "移除旧版并安装新版市场插件" })
+      );
+    }
+    return h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, fontSize: 12, color: C.dim } },
+      h("span", null, "市场插件 " + (cur || "未知版本") + " · 已是最新"),
+      smallBtn("检查更新", refreshSelf)
     );
   }
 
@@ -774,6 +864,7 @@ function MarketPage() {
     h("style", null, CSS),
     h("div", { className: "bh-inner" },
       renderHeader(),
+      renderSelfBar(),
       renderUnbound(),
       renderToolbar(),
       renderFilters(),
