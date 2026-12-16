@@ -17,6 +17,8 @@
 
 技术栈：Go 1.24 + MySQL（`go-sql-driver/mysql`）+ 无构建的原生 HTML/CSS/JS。
 
+站点视觉为动漫风亮/暗双主题；页面背景叠了一层低透明度的铅笔素描二次元人物线稿（`web/static/img/anime-bg-sketch.webp`，透明底，暗色主题自动反色为浅色线稿），不遮挡正文与卡片。
+
 ## 快速开始
 
 ### 本机
