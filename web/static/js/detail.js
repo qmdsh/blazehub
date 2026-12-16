@@ -119,7 +119,7 @@ function render() {
   try { shots = JSON.parse(p.screenshots || '[]'); } catch (e) {}
   if (shots.length) {
     $('#screensPanel').style.display = '';
-    $('#screens').innerHTML = shots.slice(0, 8).map(u => `<img src="${mediaURL(u)}" onclick="window.open(this.src,'_blank')" loading="lazy">`).join('');
+    $('#screens').innerHTML = shots.slice(0, 8).map((u, i) => `<img src="${mediaURL(u)}" alt="插件截图 ${i + 1}" onclick="openImagePreview(this.src, this.alt)" loading="lazy">`).join('');
   }
 
   // 版本

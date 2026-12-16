@@ -28,6 +28,62 @@ function fmtNum(n) {
   return String(n);
 }
 
+// 图片大图预览：在当前页面弹层查看，不打开新页签
+let imgLightbox = null;
+let imgLightboxLastFocus = null;
+
+function ensureImgLightbox() {
+  if (imgLightbox) return imgLightbox;
+  const el = document.createElement('div');
+  el.className = 'img-lightbox';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', '图片预览');
+  el.innerHTML =
+    '<button class="img-lightbox-close" type="button" aria-label="关闭预览">✕</button>' +
+    '<img class="img-lightbox-img" alt="">' +
+    '<div class="img-lightbox-hint">点击空白处或按 Esc 关闭</div>';
+  document.body.appendChild(el);
+  el.addEventListener('click', e => { if (e.target === el) closeImagePreview(); });
+  el.querySelector('.img-lightbox-close').addEventListener('click', closeImagePreview);
+  imgLightbox = el;
+  return el;
+}
+
+function openImagePreview(src, alt) {
+  if (!src) return;
+  const el = ensureImgLightbox();
+  const img = el.querySelector('.img-lightbox-img');
+  img.src = src;
+  img.alt = alt || '图片预览';
+  imgLightboxLastFocus = document.activeElement;
+  el.classList.add('show');
+  document.body.style.overflow = 'hidden';
+  document.addEventListener('keydown', onImgLightboxKey);
+  const btn = el.querySelector('.img-lightbox-close');
+  if (btn) { try { btn.focus({ preventScroll: true }); } catch (e) {} }
+}
+
+function closeImagePreview() {
+  if (!imgLightbox || !imgLightbox.classList.contains('show')) return;
+  imgLightbox.classList.remove('show');
+  const img = imgLightbox.querySelector('.img-lightbox-img');
+  if (img) { img.removeAttribute('src'); img.alt = ''; }
+  document.body.style.overflow = '';
+  document.removeEventListener('keydown', onImgLightboxKey);
+  if (imgLightboxLastFocus && typeof imgLightboxLastFocus.focus === 'function') {
+    try { imgLightboxLastFocus.focus({ preventScroll: true }); } catch (e) {}
+  }
+  imgLightboxLastFocus = null;
+}
+
+function onImgLightboxKey(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeImagePreview();
+  }
+}
+
 // 图标 URL 走本站代理缓存，不直接接触源站
 function mediaURL(u) {
   if (!u) return '';
