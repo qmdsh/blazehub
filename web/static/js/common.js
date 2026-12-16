@@ -62,7 +62,9 @@ function catName(code) {
 
 // 主题
 (function initTheme() {
-  const saved = localStorage.getItem('blazehub-theme');
+  let saved = localStorage.getItem('blazehub-theme');
+  const qt = new URLSearchParams(location.search).get('theme');
+  if (qt === 'light' || qt === 'dark') saved = qt;
   if (saved) document.documentElement.setAttribute('data-theme', saved);
 })();
 
