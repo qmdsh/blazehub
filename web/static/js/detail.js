@@ -70,7 +70,7 @@ function fmtBytes(n) {
 function render() {
   const p = detail.plugin, versions = detail.versions || [], sourceTags = detail.source_tags || [];
   $('#crumbKey').textContent = p.key;
-  document.title = `${p.title || p.name} · BlazeHub`;
+  document.title = `BlazeHub · ${p.title || p.name}`;
 
   const hasArtifact = versions.some(v => v.artifact_ok);
   const meta = [];
