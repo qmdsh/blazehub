@@ -58,14 +58,14 @@ body{
 /* 素描二次元人物背景层（透明线稿，随主题反色） */
 body::before{
   content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
-  background:url("/static/img/anime-bg-sketch.webp") 15% center / cover no-repeat;
+  background:url("/static/img/anime-bg-squad.webp") right center / cover no-repeat;
   opacity:.19; filter:invert(1) brightness(1.04);
 }
 [data-theme="light"] body::before{
   opacity:.17; filter:contrast(1.05);
 }
 @media(max-width:760px){
-  body::before{opacity:.10;background-position:62% center}
+  body::before{opacity:.10;background-position:76% center}
   [data-theme="light"] body::before{opacity:.09}
 }
 a{color:inherit;text-decoration:none}
