@@ -91,7 +91,7 @@ var C = {
   panel: "var(--dsw-alias-bg-layer-2, #1c1d24)",
   border: "var(--dsw-alias-border-l2, rgba(127,127,127,.24))",
   borderStrong: "var(--dsw-alias-border-l3, rgba(127,127,127,.42))",
-  brand: "var(--dsw-alias-brand-primary, #4d6bfe)",
+  brand: "#4d6bfe",
   ok: "var(--dsw-alias-state-success-primary, #2bb673)",
   err: "var(--dsw-alias-state-error-primary, #e5484d)",
   warn: "var(--dsw-alias-state-warn-primary, #e8a33d)"
