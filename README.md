@@ -220,7 +220,7 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 - `GET /blazehub/favorites?q=&page=&size=`、`POST /blazehub/favorites {key, action}`：收藏列表与增删
 - `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源）
 - `GET /blazehub/installed`：当前 DSH profile 已安装的依赖包名
-- `POST /blazehub/install {key}`：在本地一键安装插件——优先下载本站制品到 `$DSH_HOME/blazehub/artifacts/` 后交给 DSH `pluginManager.installBundle`；未镜像时回退到源站 spec；返回 `{ ok, message, mode, application, version, bundle, error }`
+- `POST /blazehub/install {key}`：在本地一键安装插件——优先下载本站制品到 `$DSH_HOME/blazehub/artifacts/` 后交给 DSH `pluginManager.installBundle`；未镜像时回退到源站 spec；返回 `{ ok, message, mode, application, version, bundle, error, details }`。失败时 `details` 给出可读详情（如不兼容时：插件名@版本、要求的 DSH 版本范围、本地 DSH 版本；平台不支持时列出支持平台与当前平台；有诊断输出时附末尾几行），弹窗中展示并支持一键复制
 - `GET /blazehub/self`：市场插件自身版本自检——读取当前已安装版本、请求站点 `/plugin/version.json` 对比，返回 `{ current, latest, has_update, url, installed, can_update, error, last_update }`
 - `POST /blazehub/self-update`：更新市场插件自身——先返回 `{ ok: true, started: true, from, to }`，随后在后台 `removeBundle('blazehub-client')` + `installBundle(新版 tgz)`（tarball 来源不走 `updateBundle`），结果写入 `$DSH_HOME/blazehub/self-update.json`；无更新时返回 `{ ok: false, error: 'up_to_date' }`
 - `POST /blazehub/self-update/ack`：标记已展示更新结果（避免每次打开面板重复提示）

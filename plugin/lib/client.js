@@ -138,6 +138,11 @@ var CSS = [
   ".bh-mbtn.done{background:" + C.bg3 + ";color:" + C.sub + ";opacity:1}",
   ".bh-result{margin-top:14px;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.65;border:1px solid transparent}",
   ".bh-result .sub{display:block;margin-top:3px;font-size:11.5px;color:" + C.sub + ";word-break:break-word}",
+  ".bh-detail{margin-top:8px;padding:8px 10px;border-radius:9px;background:" + C.bg + ";border:1px solid " + C.border + "}",
+  ".bh-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:11.5px;font-weight:650;color:" + C.dim + "}",
+  ".bh-detail-copy{border:1px solid " + C.border + ";background:transparent;color:" + C.sub + ";border-radius:6px;padding:1px 8px;font-size:11px;line-height:1.6;cursor:pointer;font-family:inherit}",
+  ".bh-detail-copy:hover{color:" + C.text + ";border-color:" + C.borderStrong + "}",
+  ".bh-detail-line{font-family:" + MONO + ";font-size:11.5px;line-height:1.65;color:" + C.sub + ";word-break:break-all;white-space:pre-wrap}",
   "@keyframes bh-spin{to{transform:rotate(360deg)}}",
   ".bh-spin{width:12px;height:12px;border-radius:50%;border:2px solid " + C.brand + ";border-top-color:transparent;display:inline-block;flex:none;animation:bh-spin .8s linear infinite}"
 ].join("\n");
@@ -455,11 +460,34 @@ function MarketPage() {
         }
         refreshInstalled();
       } else {
-        setInstallInfo({ busy: false, ok: false, message: (res && res.message) || "安装失败", mode: res && res.mode, code: res && res.error, diagnostic: res && res.diagnostic });
+        setInstallInfo({ busy: false, ok: false, message: (res && res.message) || "安装失败", mode: res && res.mode, code: res && res.error, diagnostic: res && res.diagnostic, details: (res && res.details) || [] });
       }
     } catch (e) {
-      setInstallInfo({ busy: false, ok: false, message: (e && e.message) || "安装失败" });
+      setInstallInfo({ busy: false, ok: false, message: (e && e.message) || "安装失败", details: [] });
     }
+  }
+
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); document.body.removeChild(ta);
+    } catch (e) {}
+  }
+  function copyText(btn, text) {
+    var done = function () {
+      var old = btn.textContent;
+      btn.textContent = "已复制";
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+        return;
+      }
+    } catch (e) {}
+    fallbackCopy(text); done();
   }
 
   function isInstalled(p) {
@@ -798,11 +826,12 @@ function MarketPage() {
             ? { bg: "rgba(43,182,115,.12)", bd: "rgba(43,182,115,.45)" }
             : { bg: "rgba(229,72,77,.12)", bd: "rgba(229,72,77,.42)" };
         var subText = "";
+        var detailLines = (!busy && !installInfo.ok && installInfo.details) ? installInfo.details : [];
         if (!busy) {
           if (installInfo.ok) {
             subText = installInfo.mode === "artifact" ? "来源：BlazeHub 本地镜像" : "来源：源站安装（本地镜像待补齐）";
             if (installInfo.application === "restart-required") subText += " · 重启 DSH 后生效";
-          } else if (installInfo.diagnostic) {
+          } else if (installInfo.diagnostic && !detailLines.length) {
             subText = String(installInfo.diagnostic).slice(0, 300);
           }
         } else {
@@ -810,7 +839,16 @@ function MarketPage() {
         }
         body.push(h("div", { key: "res", className: "bh-result", style: { background: tone.bg, borderColor: tone.bd, color: C.text } },
           h("div", null, installInfo.message),
-          subText ? h("span", { className: "sub" }, subText) : null
+          subText ? h("span", { className: "sub" }, subText) : null,
+          detailLines.length
+            ? h("div", { className: "bh-detail" },
+                h("div", { className: "bh-detail-head" },
+                  h("span", null, "错误详情"),
+                  h("button", { type: "button", className: "bh-detail-copy", onClick: function (ev) { copyText(ev.currentTarget, [installInfo.message].concat(detailLines).join("\n")); } }, "复制")
+                ),
+                detailLines.map(function (line, i) { return h("div", { key: i, className: "bh-detail-line" }, line); })
+              )
+            : null
         ));
       }
     }

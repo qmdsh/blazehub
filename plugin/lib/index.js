@@ -436,6 +436,57 @@ export function apply(ctx, config = {}) {
     'operation-error': '安装过程中出现错误',
   }
 
+  function stripAnsi(s) {
+    return String(s || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '')
+  }
+
+  // 从 DSH 插件管理器返回的错误对象中提取可读的失败详情（版本要求、本地版本、平台、诊断输出等）
+  function failureDetails(code, errObj, pkgResult) {
+    const details = []
+    const inc = []
+    if (errObj && Array.isArray(errObj.incompatible)) inc.push(...errObj.incompatible)
+    if (pkgResult && Array.isArray(pkgResult.incompatible)) inc.push(...pkgResult.incompatible)
+    const seen = new Set()
+    const summary = []
+    for (const it of inc) {
+      if (!it || typeof it !== 'object') continue
+      const nm = String(it.name || '未知插件')
+      const ver = it.version ? String(it.version) : ''
+      const id = ver ? `${nm}@${ver}` : nm
+      if (seen.has(id)) continue
+      seen.add(id)
+      details.push(`插件：${id}`)
+      const reqs = it.requirements && typeof it.requirements === 'object' ? it.requirements : {}
+      const reqParts = []
+      for (const k of Object.keys(reqs)) {
+        const label = k === 'engines.dsh' ? 'DSH 版本' : k
+        details.push(`要求 ${label}：${String(reqs[k])}`)
+        reqParts.push((k === 'engines.dsh' ? 'DSH 版本 ' : `${k} `) + String(reqs[k]))
+      }
+      if (it.runtimeVersion) details.push(`本地 DSH 版本：${String(it.runtimeVersion)}`)
+      let line = id
+      if (reqParts.length) line += ' 要求 ' + reqParts.join('、')
+      if (it.runtimeVersion) line += `，但当前 DSH 是 ${String(it.runtimeVersion)}`
+      summary.push(line)
+    }
+    if (errObj && Array.isArray(errObj.platforms) && errObj.platforms.length) {
+      details.push('插件支持的平台：' + errObj.platforms.join('、'))
+      details.push(`当前运行平台：${process.platform}-${process.arch}`)
+    }
+    const diag = errObj && errObj.diagnostic ? stripAnsi(errObj.diagnostic).trim() : ''
+    if (diag) {
+      for (const line of diag.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 6)) {
+        details.push(line.slice(0, 400))
+      }
+    }
+    if (!summary.length && pkgResult && pkgResult.output) {
+      const lines = stripAnsi(pkgResult.output).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      for (const line of lines.slice(-8)) details.push(line.slice(0, 300))
+    }
+    if (pkgResult && pkgResult.timedOut) details.push('提示：安装命令长时间无输出，已按超时终止')
+    return { summary: summary.join('；'), details: details.slice(0, 16) }
+  }
+
   function summarizeInstall(result, extra) {
     const app = (result && result.application) || ''
     const code = result && result.error && result.error.code
@@ -455,15 +506,20 @@ export function apply(ctx, config = {}) {
     if (app === 'cancelled') {
       return { ...base, ok: false, error: 'cancelled', message: '安装已取消' }
     }
+    const fd = failureDetails(code, result && result.error, result && result.packageResult)
     let msg = INSTALL_ERROR_TEXT[code] || '安装失败'
+    if (code === 'incompatible-version' && fd.summary) msg += '：' + fd.summary
     if (result && Array.isArray(result.pendingBuilds) && result.pendingBuilds.length) {
-      msg += '（该插件包含待批准的构建脚本：' + result.pendingBuilds.join('、') + '，未自动放行）'
+      const pending = '该插件包含待批准的构建脚本：' + result.pendingBuilds.join('、') + '，未自动放行'
+      msg += '（' + pending + '）'
+      fd.details.push(pending)
     }
     return {
       ...base,
       ok: false,
       error: code || 'operation-error',
       message: msg,
+      details: fd.details,
       diagnostic: (result && result.error && result.error.diagnostic) || '',
     }
   }
@@ -517,11 +573,28 @@ export function apply(ctx, config = {}) {
     try {
       result = await pm.installBundle(spec, { requestId: randomUUID() })
     } catch (e) {
+      const ee = e && e.error
+      if (ee && ee.code) {
+        const code = String(ee.code)
+        const fd = failureDetails(code, ee, e && e.packageResult)
+        let msg = INSTALL_ERROR_TEXT[code] || ('安装失败：' + ((e && e.message) || '未知错误'))
+        if (code === 'incompatible-version' && fd.summary) msg += '：' + fd.summary
+        return {
+          ok: false,
+          error: code,
+          mode,
+          version,
+          message: msg,
+          details: fd.details,
+          diagnostic: (ee && ee.diagnostic) || '',
+        }
+      }
       return {
         ok: false,
         error: 'install_failed',
         mode,
         message: '安装失败：' + ((e && e.message) || '未知错误'),
+        details: [],
       }
     }
     const out = summarizeInstall(result, { mode, version, spec })
@@ -577,8 +650,11 @@ export function apply(ctx, config = {}) {
     const app = r.application
     if (app === 'applied' || app === 'overridden') return ''
     const code = r.error && r.error.code
+    const fd = failureDetails(code, r.error, r.packageResult)
     let msg = INSTALL_ERROR_TEXT[code] || ''
+    if (code === 'incompatible-version' && fd.summary) msg += '：' + fd.summary
     if (!msg && r.error && r.error.diagnostic) msg = String(r.error.diagnostic).split('\n')[0].slice(0, 240)
+    if (!msg && fd.details.length) msg = fd.details.join('；').slice(0, 300)
     if (!msg) msg = code || app || '未知错误'
     if (code === 'stop-profile' || r.restartReason === 'no-hmr') {
       msg = '当前 DSH 运行环境未启用热更新，请重启 DSH 或在「设置 → 插件」中手动重新添加市场插件'
