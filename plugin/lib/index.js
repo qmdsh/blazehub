@@ -10,7 +10,7 @@
  * BlazeHub 用户，因此收藏可以跨机器同步。
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createAI } from './ai.js'
@@ -66,6 +66,60 @@ async function readOwnVersion() {
 
 function dshHome() {
   return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+}
+
+// ---------------------------------------------------------------------------
+// 探测本机 DSH 运行时版本（与 DSH 自身的插件兼容性判定使用同一来源：
+// dsh-app-boot 的 package.json 版本，兜底用 runtime.json 的 desktopVersion / dsh/package.json）
+// ---------------------------------------------------------------------------
+let cachedDshVersion = { v: '', at: 0, probed: false }
+
+function probeDshVersion() {
+  const env = String(process.env.BLAZEHUB_DSH_VERSION || process.env.DSH_VERSION || '').trim()
+  if (env && /^\d+\.\d+\.\d+/.test(env)) return env
+
+  const resPaths = []
+  try {
+    if (process.resourcesPath) resPaths.push(String(process.resourcesPath))
+  } catch {}
+  try {
+    const exe = String(process.execPath || '')
+    if (exe) {
+      const dir = path.dirname(exe)
+      // macOS: .../Contents/MacOS/<exe> -> .../Contents/Resources
+      resPaths.push(path.resolve(dir, '..', 'Resources'))
+      // Windows / Linux: exe 同级或上级的 resources 目录
+      resPaths.push(path.join(dir, 'resources'))
+      resPaths.push(path.resolve(dir, '..', 'resources'))
+    }
+  } catch {}
+
+  const cands = []
+  for (const rp of resPaths) {
+    cands.push({ file: path.join(rp, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-app-boot', 'package.json'), field: 'version' })
+    cands.push({ file: path.join(rp, 'app.asar.unpacked', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-app-boot', 'package.json'), field: 'version' })
+    cands.push({ file: path.join(rp, 'runtime', 'primary-runtime', 'runtime.json'), field: 'desktopVersion' })
+    cands.push({ file: path.join(rp, 'app.asar', 'dsh', 'package.json'), field: 'version' })
+  }
+  for (const c of cands) {
+    try {
+      if (!existsSync(c.file)) continue
+      const obj = JSON.parse(readFileSync(c.file, 'utf8'))
+      const v = String((obj && obj[c.field]) || '').trim()
+      if (/^\d+\.\d+\.\d+/.test(v)) return v
+    } catch {}
+  }
+  return ''
+}
+
+function dshRuntimeVersion() {
+  const now = Date.now()
+  const ttl = cachedDshVersion.v ? 10 * 60 * 1000 : 30 * 1000
+  if (cachedDshVersion.probed && now - cachedDshVersion.at < ttl) return cachedDshVersion.v
+  const v = probeDshVersion()
+  cachedDshVersion = { v, at: now, probed: true }
+  if (v) console.log('[blazehub] 检测到本机 DSH 运行时版本: ' + v)
+  return v
 }
 
 function sessionFile() {
@@ -358,7 +412,18 @@ export function apply(ctx, config = {}) {
       message: bound.message || '',
       user: bound.user || null,
       favorites_count: bound.favorites_count || 0,
+      dsh_version: dshRuntimeVersion(),
     }
+  }
+
+  // 透传兼容过滤参数给服务端：本机 DSH 版本自动注入，客户端只需传 compat=1
+  function appendCompatParams(qp, url) {
+    const dshParam = String(url.searchParams.get('dsh') || url.searchParams.get('dsh_version') || '').trim()
+    const dsh = dshParam || dshRuntimeVersion()
+    if (dsh) qp.set('dsh', dsh)
+    const compat = url.searchParams.get('compat')
+    if (compat !== null && dsh) qp.set('compat', compat)
+    return dsh
   }
 
   // ---------------------------------------------------------------------------
@@ -788,6 +853,7 @@ export function apply(ctx, config = {}) {
         const v = url.searchParams.get(key)
         if (v !== null) qp.set(key, v)
       }
+      appendCompatParams(qp, url)
       const r = await fetchJSON(serverUrl + '/api/plugins?' + qp.toString())
       if (!r.ok) {
         return sendJSON(res, r.network ? 502 : r.status, {
@@ -798,17 +864,42 @@ export function apply(ctx, config = {}) {
       return sendJSON(res, 200, r.data)
     }
 
+    if (sub === '/facets' && method === 'GET') {
+      const qp = new URLSearchParams()
+      for (const key of ['q', 'category', 'source']) {
+        const v = url.searchParams.get(key)
+        if (v !== null) qp.set(key, v)
+      }
+      appendCompatParams(qp, url)
+      const r = await fetchJSON(serverUrl + '/api/facets?' + qp.toString())
+      if (!r.ok) {
+        return sendJSON(res, r.network ? 502 : r.status, {
+          error: r.network ? 'server_unreachable' : 'upstream_error',
+          message: r.network ? '无法连接 BlazeHub 服务：' + r.error : '获取筛选标签失败',
+        })
+      }
+      return sendJSON(res, 200, r.data)
+    }
+
+    if (sub === '/compat' && method === 'GET') {
+      const v = dshRuntimeVersion()
+      return sendJSON(res, 200, { dsh_version: v, supported: !!v })
+    }
+
     if (sub === '/categories' && method === 'GET') {
       const qp = new URLSearchParams()
       const source = url.searchParams.get('source')
       if (source) qp.set('source', source)
+      appendCompatParams(qp, url)
       const r = await fetchJSON(serverUrl + '/api/categories?' + qp.toString())
       if (!r.ok) return sendJSON(res, r.network ? 502 : r.status, { error: 'upstream_error', message: '获取分类失败' })
       return sendJSON(res, 200, r.data)
     }
 
     if (sub === '/sources' && method === 'GET') {
-      const r = await fetchJSON(serverUrl + '/api/sources')
+      const qp = new URLSearchParams()
+      appendCompatParams(qp, url)
+      const r = await fetchJSON(serverUrl + '/api/sources?' + qp.toString())
       if (!r.ok) return sendJSON(res, r.network ? 502 : r.status, { error: 'upstream_error', message: '获取数据源失败' })
       return sendJSON(res, 200, r.data)
     }
@@ -816,7 +907,10 @@ export function apply(ctx, config = {}) {
     if (sub === '/detail' && method === 'GET') {
       const key = (url.searchParams.get('key') || '').trim()
       if (!key) return sendJSON(res, 400, { error: 'bad_request', message: '缺少插件 key' })
-      const r = await fetchJSON(`${serverUrl}/api/plugins/${encodeURIComponent(key)}`, { timeout: 15000 })
+      const qp = new URLSearchParams()
+      appendCompatParams(qp, url)
+      const qs = qp.toString()
+      const r = await fetchJSON(`${serverUrl}/api/plugins/${encodeURIComponent(key)}` + (qs ? '?' + qs : ''), { timeout: 15000 })
       if (!r.ok) {
         return sendJSON(res, r.network ? 502 : (r.status || 502), {
           error: r.network ? 'server_unreachable' : 'upstream_error',

@@ -29,32 +29,38 @@ type Source struct {
 
 // Plugin 统一后的插件主表（多源合并去重后）
 type Plugin struct {
-	ID            int64     `json:"id"`
-	Key           string    `json:"key"` // 去重键：owner/name 或 npm 包名
-	Name          string    `json:"name"`
-	Owner         string    `json:"owner"`
-	Title         string    `json:"title"` // 中文优先展示名
-	TitleEn       string    `json:"title_en"`
-	Description   string    `json:"description"`
-	DescriptionEn string    `json:"description_en"`
-	Category      string    `json:"category"`
-	Categories    string    `json:"categories"` // JSON 数组
-	Tags          string    `json:"tags"`       // JSON 数组
-	RepoURL       string    `json:"repo_url"`
-	PageURL       string    `json:"page_url"` // 源站详情页（仅记录，不跳转）
-	Homepage      string    `json:"homepage"`
-	NPM           string    `json:"npm"`
-	IconURL       string    `json:"icon_url"`
-	IconLocal     string    `json:"icon_local"`   // 本地镜像后的路径
-	Screenshots   string    `json:"screenshots"`  // JSON 数组（本地镜像路径）
-	Capabilities  string    `json:"capabilities"` // JSON 数组
-	InstallHint   string    `json:"install_hint"` // 源站给的安装命令（仅记录）
-	SourceIDs     string    `json:"source_ids"`   // JSON 数组，贡献此条目的源
-	Stars         int       `json:"stars"`
-	Downloads     int64     `json:"downloads"`
-	Published     bool      `json:"published"`  // 本站是否上架
-	Featured      bool      `json:"featured"`   // 精选
-	LocalEdit     bool      `json:"local_edit"` // 是否被人工编辑（同步时保护本地字段）
+	ID            int64  `json:"id"`
+	Key           string `json:"key"` // 去重键：owner/name 或 npm 包名
+	Name          string `json:"name"`
+	Owner         string `json:"owner"`
+	Title         string `json:"title"` // 中文优先展示名
+	TitleEn       string `json:"title_en"`
+	Description   string `json:"description"`
+	DescriptionEn string `json:"description_en"`
+	Category      string `json:"category"`
+	Categories    string `json:"categories"` // JSON 数组
+	Tags          string `json:"tags"`       // JSON 数组
+	RepoURL       string `json:"repo_url"`
+	PageURL       string `json:"page_url"` // 源站详情页（仅记录，不跳转）
+	Homepage      string `json:"homepage"`
+	NPM           string `json:"npm"`
+	IconURL       string `json:"icon_url"`
+	IconLocal     string `json:"icon_local"`   // 本地镜像后的路径
+	Screenshots   string `json:"screenshots"`  // JSON 数组（本地镜像路径）
+	Capabilities  string `json:"capabilities"` // JSON 数组
+	InstallHint   string `json:"install_hint"` // 源站给的安装命令（仅记录）
+	SourceIDs     string `json:"source_ids"`   // JSON 数组，贡献此条目的源
+	Stars         int    `json:"stars"`
+	Downloads     int64  `json:"downloads"`
+	Published     bool   `json:"published"`  // 本站是否上架
+	Featured      bool   `json:"featured"`   // 精选
+	LocalEdit     bool   `json:"local_edit"` // 是否被人工编辑（同步时保护本地字段）
+	// 版本兼容元数据（用于按本地 DSH 版本过滤不兼容插件）
+	DSHRange      string    `json:"dsh_range,omitempty"`     // engines.dsh（存在时单独决定）
+	DSHPeerRanges string    `json:"-"`                       // JSON 数组：dsh 相关 peerDependencies 去重范围
+	CompatVer     string    `json:"compat_ver,omitempty"`    // 兼容信息对应的插件版本
+	CompatSrc     string    `json:"compat_source,omitempty"` // npm / github / catalog
+	CompatAt      string    `json:"-"`                       // 最近一次兼容信息检查时间
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	SyncedAt      time.Time `json:"synced_at"`
@@ -127,6 +133,9 @@ type PluginListItem struct {
 	Plugin
 	HasArtifact   bool `json:"has_artifact"`
 	ArtifactCount int  `json:"artifact_count"`
+	// 请求携带 dsh 版本时计算的兼容性（便于客户端标记不兼容项）
+	CompatOK  *bool  `json:"compat_ok,omitempty"`
+	CompatReq string `json:"compat_req,omitempty"`
 }
 
 // User DSH 登录用户绑定的站内账号（按 DeepSeek 平台稳定用户 ID 识别）

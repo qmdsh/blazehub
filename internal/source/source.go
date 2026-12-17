@@ -39,6 +39,8 @@ type NormalizedPlugin struct {
 	Downloads     int64
 	ReleasedAt    *time.Time
 	IsPre         bool
+	DSHRange      string   // engines.dsh
+	DSHPeerRanges []string // dsh 相关 peerDependencies 范围（去重）
 }
 
 type FetchResult struct {

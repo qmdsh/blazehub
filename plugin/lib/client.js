@@ -256,6 +256,18 @@ function MarketPage() {
   var aiRec = aiRecState[0], setAiRec = aiRecState[1];
   var aiPollRef = useRef(null);
   var aiKbShownRef = useRef("");
+  // 按本机 DSH 版本过滤不兼容插件
+  var compatState = useState({ loading: true, dsh: "", supported: false });
+  var compatInfo = compatState[0], setCompatInfo = compatState[1];
+  var onlyCompatState = useState(function () {
+    try { var v = window.localStorage.getItem("blazehub.compat.only"); return v === null ? true : v === "1"; } catch (e) { return true; }
+  });
+  var onlyCompat = onlyCompatState[0], setOnlyCompat = onlyCompatState[1];
+  var compatMetaState = useState(null);
+  var compatMeta = compatMetaState[0], setCompatMeta = compatMetaState[1];
+  var facetsState = useState(null);
+  var facets = facetsState[0], setFacets = facetsState[1];
+  var facetSeq = useRef(0);
 
   function showToast(msg) {
     setToastMsg(msg);
@@ -278,6 +290,41 @@ function MarketPage() {
     try {
       var list = await api("/sources");
       setSources(Array.isArray(list) ? list : []);
+    } catch (e) {}
+  }
+  async function loadCompat() {
+    try {
+      var d = await api("/compat");
+      var dsh = String((d && d.dsh_version) || "").trim();
+      setCompatInfo({ loading: false, dsh: dsh, supported: !!(d && d.supported && dsh) });
+    } catch (e) {
+      setCompatInfo({ loading: false, dsh: "", supported: false });
+    }
+  }
+  function toggleOnlyCompat() {
+    var next = !onlyCompat;
+    setOnlyCompat(next);
+    try { window.localStorage.setItem("blazehub.compat.only", next ? "1" : "0"); } catch (e) {}
+  }
+  function compatFiltering() {
+    return !!(onlyCompat && compatInfo.supported && compatInfo.dsh);
+  }
+  function appendCompatQuery(qp) {
+    // Host 会自动注入本机 dsh 版本；关闭过滤时不传 compat，仍会返回每项的兼容标记
+    if (compatFiltering()) qp.set("compat", "1");
+  }
+  async function loadFacets() {
+    if (tab !== "all") return;
+    var seq = ++facetSeq.current;
+    var qp = new URLSearchParams();
+    qp.set("q", debouncedQuery);
+    if (category) qp.set("category", category);
+    if (source) qp.set("source", source);
+    appendCompatQuery(qp);
+    try {
+      var f = await api("/facets?" + qp.toString());
+      if (seq !== facetSeq.current) return;
+      setFacets(f);
     } catch (e) {}
   }
   async function refreshInstalled() {
@@ -472,6 +519,7 @@ function MarketPage() {
     refreshStatus(false);
     refreshInstalled();
     refreshSelf();
+    loadCompat();
     loadCats();
     loadSources();
     refreshAI();
@@ -537,8 +585,10 @@ function MarketPage() {
         qp.set("sort", "stars");
         qp.set("page", String(pageNo));
         qp.set("size", String(PAGE_SIZE));
+        appendCompatQuery(qp);
         data = await api("/plugins?" + qp.toString());
         if (seq !== seqRef.current) return;
+        setCompatMeta(data.compat || null);
       }
       var list = data.items || [];
       setItems(function (prev) { return append ? prev.concat(list) : list; });
@@ -559,8 +609,15 @@ function MarketPage() {
 
   useEffect(function () {
     if (tab === "ai") return;
+    if (compatInfo.loading) return; // 等本机 DSH 版本探测完成后再拉列表，避免先展示不兼容插件
     loadList(1, false);
-  }, [tab, debouncedQuery, category, source, status.bound]);
+  }, [tab, debouncedQuery, category, source, status.bound, onlyCompat, compatInfo.loading]);
+
+  useEffect(function () {
+    if (tab !== "all") return;
+    if (compatInfo.loading) return;
+    loadFacets();
+  }, [tab, debouncedQuery, category, source, onlyCompat, compatInfo.loading]);
 
   async function toggleFav(p) {
     if (!status.bound) {
@@ -807,13 +864,31 @@ function MarketPage() {
 
   function renderFilters() {
     if (tab !== "all") return null;
+    var catList = cats;
+    var srcList = sources;
+    var categoryAllCount = null;
+    var sourceAllCount = null;
+    if (facets) {
+      var counts = facets.categories || {};
+      var entries = Object.keys(counts).map(function (k) { return [k, counts[k]]; });
+      entries.sort(function (a, b) { return b[1] - a[1]; });
+      var shown = debouncedQuery ? entries : entries.slice(0, 16);
+      if (category && !shown.some(function (p) { return p[0] === category; })) shown = [[category, counts[category] || 0]].concat(shown);
+      catList = shown;
+      if (typeof facets.category_all === "number") categoryAllCount = facets.category_all;
+      var sl = Array.isArray(facets.sources) ? facets.sources.slice() : [];
+      var filtering = debouncedQuery !== "" || category !== "";
+      sl = sl.filter(function (s) { return !filtering || s.count > 0 || s.name === source; });
+      srcList = sl;
+      if (typeof facets.source_all === "number") sourceAllCount = facets.source_all;
+    }
     var chips = [];
     chips.push(h("button", {
       key: "__all", type: "button", className: "bh-chip",
       onClick: function () { setCategory(""); },
       style: { fontSize: 12, padding: "4px 10px", borderRadius: 999, border: "1px solid " + (!category ? C.brand : C.border), background: !category ? "rgba(77,107,254,.16)" : "transparent", color: !category ? C.text : C.sub }
-    }, "全部分类"));
-    cats.forEach(function (pair) {
+    }, "全部分类" + (categoryAllCount !== null ? " " + categoryAllCount : "")));
+    catList.forEach(function (pair) {
       var code = pair[0], n = pair[1];
       var active = category === code;
       chips.push(h("button", {
@@ -823,13 +898,13 @@ function MarketPage() {
       }, catName(code) + " " + n));
     });
     var srcChips = [];
-    if (sources.length > 0) {
+    if (srcList.length > 0) {
       srcChips.push(h("button", {
         key: "__allsrc", type: "button", className: "bh-chip",
         onClick: function () { setSource(""); },
         style: { fontSize: 12, padding: "4px 10px", borderRadius: 999, border: "1px solid " + (!source ? C.brand : C.border), background: !source ? "rgba(77,107,254,.16)" : "transparent", color: !source ? C.text : C.sub }
-      }, "全部来源"));
-      sources.forEach(function (s) {
+      }, "全部来源" + (sourceAllCount !== null ? " " + sourceAllCount : "")));
+      srcList.forEach(function (s) {
         var active = source === s.name;
         srcChips.push(h("button", {
           key: s.name, type: "button", className: "bh-chip", title: s.name,
@@ -838,7 +913,25 @@ function MarketPage() {
         }, shortSource(s.name) + " " + s.count));
       });
     }
+    var compatRow = null;
+    if (compatInfo.supported) {
+      var on = onlyCompat;
+      var filteredN = (compatMeta && typeof compatMeta.filtered === "number") ? compatMeta.filtered : 0;
+      compatRow = h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+        h("button", {
+          type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": "仅显示兼容当前 DSH 版本的插件",
+          onClick: toggleOnlyCompat,
+          title: on ? "点击显示全部插件（不兼容的会标注）" : "点击仅显示兼容当前 DSH 版本的插件",
+          style: { width: 34, height: 20, borderRadius: 999, border: "none", padding: 0, position: "relative", flex: "none", cursor: "pointer", background: on ? C.brand : "var(--dsw-alias-border-l3, rgba(127,127,127,.45))", transition: "background .15s" }
+        }, h("span", { style: { position: "absolute", top: 2, left: on ? 16 : 2, width: 16, height: 16, borderRadius: "50%", background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.35)", transition: "left .15s" } })),
+        h("span", { style: { fontSize: 12, color: C.text, fontWeight: 600 } }, "仅显示兼容当前 DSH 版本的插件"),
+        h("span", { style: { fontSize: 11.5, color: C.dim, fontFamily: MONO } }, compatInfo.dsh),
+        on && filteredN > 0 ? h("span", { style: { fontSize: 11.5, color: C.dim } }, "· 已过滤 " + filteredN + " 个不兼容插件") : null,
+        !on ? h("span", { style: { fontSize: 11.5, color: C.warn } }, "· 当前显示全部插件，不兼容的会标红") : null
+      );
+    }
     return h("div", { style: { marginTop: 12, display: "flex", flexDirection: "column", gap: 8 } },
+      compatRow,
       srcChips.length > 0 ? h("div", { style: { display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" } },
         h("span", { style: { fontSize: 11.5, color: C.dim, flex: "none", width: 32 } }, "来源"),
         srcChips
@@ -859,6 +952,7 @@ function MarketPage() {
     if (inst) badges.push(h(Badge, { key: "inst", bg: "rgba(77,107,254,.15)", color: C.brand }, "已安装"));
     if (p.featured) badges.push(h(Badge, { key: "feat", bg: "rgba(232,163,61,.18)", color: C.warn }, "精选"));
     if (p.has_artifact) badges.push(h(Badge, { key: "art", bg: "rgba(43,182,115,.16)", color: C.ok }, "已镜像"));
+    if (p.compat_ok === false) badges.push(h(Badge, { key: "compat", bg: "rgba(229,72,77,.15)", color: C.err }, "不兼容"));
     return h("div", { key: p.key, className: "bh-card", style: { border: "1px solid " + C.border, borderRadius: 14, background: C.bg, padding: "14px 15px 13px", display: "flex", flexDirection: "column", minWidth: 0 } },
       h("div", { style: { display: "flex", gap: 11, alignItems: "flex-start" } },
         h("div", { style: { width: 40, height: 40, borderRadius: 11, background: avatarBg(p.key), color: "#fff", fontWeight: 750, fontSize: 17, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" } }, initialOf(p)),
@@ -871,6 +965,10 @@ function MarketPage() {
         )
       ),
       h("div", { style: { fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginTop: 10, minHeight: 38, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, desc),
+      p.compat_ok === false
+        ? h("div", { style: { fontSize: 11.5, color: C.err, marginTop: 6, lineHeight: 1.5 } },
+            "不兼容当前 DSH" + (compatInfo.dsh ? " " + compatInfo.dsh : "") + (p.compat_req ? "（要求 " + p.compat_req + "）" : ""))
+        : null,
       h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, flexWrap: "wrap" } },
         h("span", { style: { fontSize: 12, color: C.dim, whiteSpace: "nowrap" } }, "★ " + fmtNum(p.stars)),
         p.category ? h("span", { style: { fontSize: 11.5, padding: "2px 8px", borderRadius: 999, background: C.bg3, color: C.sub, whiteSpace: "nowrap" } }, catName(p.category)) : null,
@@ -914,7 +1012,16 @@ function MarketPage() {
     if (!loading && items.length === 0) {
       return h("div", { style: { marginTop: 28, textAlign: "center", color: C.sub, fontSize: 13.5, padding: "40px 16px", border: "1px dashed " + C.border, borderRadius: 14 } },
         h("div", { style: { fontSize: 22, marginBottom: 6 } }, "⌕"),
-        tab === "fav" ? "还没有收藏，去「全部插件」点 ☆ 收藏吧。" : "没有找到匹配的插件"
+        tab === "fav" ? "还没有收藏，去「全部插件」点 ☆ 收藏吧。" : "没有找到匹配的插件",
+        (tab === "all" && compatFiltering())
+          ? h("div", { style: { marginTop: 10 } },
+              h("div", { style: { fontSize: 12.5, color: C.sub, marginBottom: 10, lineHeight: 1.6 } }, "已开启「仅显示兼容当前 DSH 版本（" + compatInfo.dsh + "）」，可能匹配的插件都与当前版本不兼容。"),
+              h("button", {
+                type: "button", className: "bh-btn", onClick: toggleOnlyCompat,
+                style: { padding: "7px 16px", borderRadius: 10, border: "1px solid " + C.border, background: C.bg, color: C.text, fontSize: 12.5, cursor: "pointer" }
+              }, "关闭兼容过滤，查看全部插件")
+            )
+          : null
       );
     }
     return h("div", null,
@@ -1178,6 +1285,8 @@ function MarketPage() {
     shots = shots.map(mediaProxyUrl).filter(Boolean).slice(0, 8);
     var iconSrc = mediaProxyUrl(p.icon_url);
     var inst = data ? isInstalled(p) : false;
+    var compatBlock = (data && data.compat) || null;
+    var incompatible = !!(compatBlock && compatBlock.known && compatBlock.compatible === false);
     var hasArtifact = versions.some(function (v) { return v && v.artifact_ok; });
     var latestVersion = (versions[0] && versions[0].version) || "";
     var sourceSpec = sourceInstallSpecClient(p);
@@ -1192,6 +1301,12 @@ function MarketPage() {
       if (latestVersion) metaPills.push(h("span", { key: "ver", className: "bh-pill", style: { fontFamily: MONO } }, "v" + latestVersion));
       metaPills.push(h("span", { key: "art", className: "bh-pill", style: hasArtifact ? { background: "rgba(43,182,115,.14)", color: C.ok } : null }, hasArtifact ? "本地已镜像" : "待镜像"));
       if (inst) metaPills.push(h("span", { key: "inst", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, "已安装"));
+      if (compatBlock && compatBlock.known) {
+        metaPills.push(h("span", {
+          key: "compat", className: "bh-pill",
+          style: compatBlock.compatible ? { background: "rgba(43,182,115,.14)", color: C.ok } : { background: "rgba(229,72,77,.14)", color: C.err }
+        }, (compatBlock.compatible ? "兼容 DSH " : "不兼容 DSH ") + compatBlock.dsh));
+      }
     }
 
     var body = [];
@@ -1207,6 +1322,12 @@ function MarketPage() {
         }, "重试")
       ));
     } else if (data) {
+      if (incompatible) {
+        body.push(h("div", { key: "compatwarn", className: "bh-msec", style: { padding: "9px 12px", borderRadius: 10, border: "1px solid rgba(229,72,77,.42)", background: "rgba(229,72,77,.10)", color: C.err, fontSize: 12.5, lineHeight: 1.65 } },
+          h("div", null, "与当前 DSH 版本 " + compatBlock.dsh + " 不兼容" + (compatBlock.requirement ? "：要求 " + compatBlock.requirement : "")),
+          h("div", { style: { color: C.sub, fontSize: 11.5, marginTop: 3 } }, "DSH 会以 incompatible-version 拒绝安装该插件。请等待作者适配当前版本，或安装时留意兼容提示。")
+        ));
+      }
       body.push(h("div", { key: "desc", className: "bh-msec" },
         h("div", { className: "bh-mdesc" }, p.description || p.description_en || "暂无描述")
       ));
@@ -1287,7 +1408,8 @@ function MarketPage() {
 
     var modeNote = "";
     if (data && !loadingModal && !modal.error) {
-      if (hasArtifact) modeNote = "将使用 BlazeHub 本地镜像安装" + (latestVersion ? "（v" + latestVersion + "）" : "");
+      if (incompatible) modeNote = "当前 DSH 版本 " + compatBlock.dsh + " 不满足该插件要求，安装会被拒绝";
+      else if (hasArtifact) modeNote = "将使用 BlazeHub 本地镜像安装" + (latestVersion ? "（v" + latestVersion + "）" : "");
       else if (sourceSpec) modeNote = "本地镜像待补齐，将回退到源站安装";
       else modeNote = "暂无可用安装来源";
     }
@@ -1327,10 +1449,10 @@ function MarketPage() {
           data && !loadingModal && !modal.error
             ? h("button", {
                 type: "button",
-                className: "bh-mbtn" + (done ? " done" : ""),
-                disabled: busy || done || !canInstall,
+                className: "bh-mbtn" + (done || incompatible ? " done" : ""),
+                disabled: busy || done || !canInstall || incompatible,
                 onClick: startInstall
-              }, busy ? "正在安装…" : done ? "已安装" : "一键安装到本地")
+              }, busy ? "正在安装…" : done ? "已安装" : incompatible ? "与当前 DSH 版本不兼容" : "一键安装到本地")
             : null
         )
       )

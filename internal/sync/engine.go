@@ -139,6 +139,7 @@ func (e *Engine) SyncSourceByName(ctx context.Context, name string) error {
 			Capabilities: store.JSONArray(item.Capabilities),
 			InstallHint:  item.InstallHint,
 			Stars:        item.Stars, Downloads: item.Downloads,
+			DSHRange:  item.DSHRange,
 			Published: !cfg.IsHidden(item.Key),
 			Featured:  cfg.IsFeatured(item.Key),
 			SyncedAt:  syncedAt,
@@ -315,6 +316,7 @@ func (e *Engine) MirrorVersion(ctx context.Context, pluginID, versionID int64) e
 
 // StartScheduler 定时同步 + 制品镜像（均读当前配置，配置改动自动生效）
 func (e *Engine) StartScheduler(ctx context.Context) {
+	e.StartCompatEnricher(ctx)
 	lastMirror := time.Now()
 
 	go func() {

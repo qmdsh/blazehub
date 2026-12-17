@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"blazehub/internal/compat"
 	"blazehub/internal/config"
 	"blazehub/internal/model"
 	"blazehub/internal/store"
@@ -103,7 +104,9 @@ func (a *API) meta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) categories(w http.ResponseWriter, r *http.Request) {
-	m, err := a.store.CategoriesBySource(strings.TrimSpace(r.URL.Query().Get("source")))
+	q := r.URL.Query()
+	dsh, compatOn := compatParams(r)
+	m, err := a.store.CategoriesBySource(strings.TrimSpace(q.Get("source")), dsh, compatOn)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
 		return
@@ -111,9 +114,24 @@ func (a *API) categories(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, 200, m)
 }
 
+// compatParams 解析兼容过滤参数：compat=1（或 true/on/yes）表示只返回兼容当前 DSH 版本的插件，dsh 为本机 DSH 版本
+func compatParams(r *http.Request) (dsh string, enabled bool) {
+	q := r.URL.Query()
+	dsh = strings.TrimSpace(q.Get("dsh"))
+	if dsh == "" {
+		dsh = strings.TrimSpace(q.Get("dsh_version"))
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Get("compat"))) {
+	case "1", "true", "on", "yes":
+		enabled = true
+	}
+	return dsh, enabled
+}
+
 // sources 数据源标签（带插件数），供前端菜单切换
 func (a *API) sources(w http.ResponseWriter, r *http.Request) {
-	tags, err := a.store.SourceTags()
+	dsh, compatOn := compatParams(r)
+	tags, err := a.store.SourceTags(dsh, compatOn)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
 		return
@@ -136,10 +154,12 @@ func (a *API) sources(w http.ResponseWriter, r *http.Request) {
 // facets 筛选标签动态聚合：分类与数据源的数量随搜索词 / 当前筛选联动
 func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	dsh, compatOn := compatParams(r)
 	f, err := a.store.Facets(
 		strings.TrimSpace(q.Get("q")),
 		strings.TrimSpace(q.Get("source")),
 		strings.TrimSpace(q.Get("category")),
+		dsh, compatOn,
 	)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -173,6 +193,7 @@ func (a *API) listPlugins(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
 	size, _ := strconv.Atoi(q.Get("size"))
+	dsh, compatOn := compatParams(r)
 	opts := store.ListOpts{
 		Query:    strings.TrimSpace(q.Get("q")),
 		Category: q.Get("category"),
@@ -182,13 +203,35 @@ func (a *API) listPlugins(w http.ResponseWriter, r *http.Request) {
 		Featured: q.Get("featured") == "1",
 		OnlyPub:  true,
 		Page:     page, Size: size,
+		Compat:     compatOn,
+		DSHVersion: dsh,
 	}
 	items, total, err := a.store.ListPlugins(opts)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
 		return
 	}
-	jsonOut(w, 200, map[string]any{"items": items, "total": total, "page": opts.Page, "size": opts.Size})
+	resp := map[string]any{"items": items, "total": total, "page": opts.Page, "size": opts.Size}
+	if compat.ValidVersion(dsh) {
+		cinfo := map[string]any{"dsh": dsh, "enabled": compatOn}
+		if compatOn {
+			// 同时返回不过滤时的总数，方便客户端展示「已过滤 N 个不兼容插件」
+			opts2 := opts
+			opts2.Compat = false
+			opts2.Page = 1
+			opts2.Size = 1
+			if _, allTotal, e2 := a.store.ListPlugins(opts2); e2 == nil {
+				filtered := allTotal - total
+				if filtered < 0 {
+					filtered = 0
+				}
+				cinfo["unfiltered_total"] = allTotal
+				cinfo["filtered"] = filtered
+			}
+		}
+		resp["compat"] = cinfo
+	}
+	jsonOut(w, 200, resp)
 }
 
 func (a *API) pluginDetail(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +254,19 @@ func (a *API) pluginDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	versions, _ := a.store.Versions(p.ID)
 	sourceTags, _ := a.store.PluginSources(p.ID)
-	jsonOut(w, 200, map[string]any{"plugin": p, "versions": versions, "source_tags": sourceTags})
+	resp := map[string]any{"plugin": p, "versions": versions, "source_tags": sourceTags}
+	if dsh, _ := compatParams(r); compat.ValidVersion(dsh) {
+		var peers []string
+		if t := strings.TrimSpace(p.DSHPeerRanges); t != "" && t != "[]" && t != "null" {
+			_ = json.Unmarshal([]byte(t), &peers)
+		}
+		ok, known, req := compat.Evaluate(dsh, p.DSHRange, peers)
+		resp["compat"] = map[string]any{
+			"dsh": dsh, "compatible": ok, "known": known, "requirement": req,
+			"source": p.CompatSrc, "version": p.CompatVer,
+		}
+	}
+	jsonOut(w, 200, resp)
 }
 
 // exportPlugins 流式导出全量插件摘要（NDJSON，支持 gzip），供客户端插件拉取并构建本地 Wiki 知识库

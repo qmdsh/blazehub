@@ -3,18 +3,21 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"blazehub/internal/compat"
 	"blazehub/internal/config"
 	"blazehub/internal/model"
 )
 
 const pluginCols = `id,plug_key,name,owner,title,title_en,description,description_en,category,categories,tags,
 	repo_url,page_url,homepage,npm,icon_url,icon_local,screenshots,capabilities,install_hint,source_ids,
-	stars,downloads,published,featured,local_edit,created_at,updated_at,synced_at`
+	stars,downloads,published,featured,local_edit,created_at,updated_at,synced_at,
+	COALESCE(dsh_range,''),COALESCE(dsh_peer_ranges,''),compat_ver,compat_src,compat_at`
 
 func scanPlugin(row interface{ Scan(...any) error }) (*model.Plugin, error) {
 	var p model.Plugin
@@ -25,6 +28,7 @@ func scanPlugin(row interface{ Scan(...any) error }) (*model.Plugin, error) {
 		&p.Category, &p.Categories, &p.Tags, &p.RepoURL, &p.PageURL, &p.Homepage, &p.NPM,
 		&p.IconURL, &p.IconLocal, &p.Screenshots, &p.Capabilities, &p.InstallHint, &p.SourceIDs,
 		&p.Stars, &p.Downloads, &published, &featured, &localEdit, &created, &updated, &synced,
+		&p.DSHRange, &p.DSHPeerRanges, &p.CompatVer, &p.CompatSrc, &p.CompatAt,
 	)
 	if err != nil {
 		return nil, err
@@ -122,34 +126,39 @@ func (s *Store) UpsertPlugin(p *model.Plugin, sourceID int64) (int64, bool, erro
 
 // PluginIndex 现有插件的关键字段索引，用于批量同步避免逐条查询
 type PluginIndexEntry struct {
-	ID           int64
-	SourceIDs    string
-	LocalEdit    bool
-	Title        string
-	TitleEn      string
-	Desc         string
-	DescEn       string
-	Category     string
-	Featured     bool
-	Published    bool
-	Name         string
-	Owner        string
-	NPM          string
-	RepoURL      string
-	PageURL      string
-	Homepage     string
-	IconURL      string
-	InstallHint  string
-	Categories   string
-	Tags         string
-	Screenshots  string
-	Capabilities string
-	Stars        int
-	Downloads    int64
+	ID            int64
+	SourceIDs     string
+	LocalEdit     bool
+	Title         string
+	TitleEn       string
+	Desc          string
+	DescEn        string
+	Category      string
+	Featured      bool
+	Published     bool
+	Name          string
+	Owner         string
+	NPM           string
+	RepoURL       string
+	PageURL       string
+	Homepage      string
+	IconURL       string
+	InstallHint   string
+	Categories    string
+	Tags          string
+	Screenshots   string
+	Capabilities  string
+	Stars         int
+	Downloads     int64
+	DSHRange      string
+	DSHPeerRanges string
+	CompatVer     string
+	CompatSrc     string
+	CompatAt      string
 }
 
 func (s *Store) LoadPluginIndex() (map[string]PluginIndexEntry, error) {
-	rows, err := s.db.Query(`SELECT plug_key,id,source_ids,local_edit,title,title_en,description,description_en,category,featured,published,name,owner,npm,repo_url,page_url,homepage,icon_url,install_hint,categories,tags,screenshots,capabilities,stars,downloads FROM plugins`)
+	rows, err := s.db.Query(`SELECT plug_key,id,source_ids,local_edit,title,title_en,description,description_en,category,featured,published,name,owner,npm,repo_url,page_url,homepage,icon_url,install_hint,categories,tags,screenshots,capabilities,stars,downloads,COALESCE(dsh_range,''),COALESCE(dsh_peer_ranges,''),compat_ver,compat_src,compat_at FROM plugins`)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +170,8 @@ func (s *Store) LoadPluginIndex() (map[string]PluginIndexEntry, error) {
 		var le, feat, pub int
 		if err := rows.Scan(&k, &e.ID, &e.SourceIDs, &le, &e.Title, &e.TitleEn, &e.Desc, &e.DescEn, &e.Category, &feat, &pub,
 			&e.Name, &e.Owner, &e.NPM, &e.RepoURL, &e.PageURL, &e.Homepage, &e.IconURL, &e.InstallHint,
-			&e.Categories, &e.Tags, &e.Screenshots, &e.Capabilities, &e.Stars, &e.Downloads); err != nil {
+			&e.Categories, &e.Tags, &e.Screenshots, &e.Capabilities, &e.Stars, &e.Downloads,
+			&e.DSHRange, &e.DSHPeerRanges, &e.CompatVer, &e.CompatSrc, &e.CompatAt); err != nil {
 			return nil, err
 		}
 		e.LocalEdit = le == 1
@@ -176,6 +186,11 @@ func keepIfEmpty(cur *string, old string) {
 	if strings.TrimSpace(*cur) == "" {
 		*cur = old
 	}
+}
+
+func peerNonEmpty(s string) bool {
+	t := strings.TrimSpace(s)
+	return t != "" && t != "[]" && t != "null"
 }
 
 func keepJSONIfEmpty(cur *string, old string) {
@@ -197,8 +212,9 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 	ins, err := tx.Prepare(`INSERT INTO plugins
 		(plug_key,name,owner,title,title_en,description,description_en,category,categories,tags,
 		 repo_url,page_url,homepage,npm,icon_url,icon_local,screenshots,capabilities,install_hint,source_ids,
-		 stars,downloads,published,featured,local_edit,created_at,updated_at,synced_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 stars,downloads,published,featured,local_edit,created_at,updated_at,synced_at,
+		 dsh_range,dsh_peer_ranges,compat_ver,compat_src,compat_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -207,19 +223,31 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 	upd, err := tx.Prepare(`UPDATE plugins SET
 		name=?,owner=?,title=?,title_en=?,description=?,description_en=?,category=?,categories=?,tags=?,
 		repo_url=?,page_url=?,homepage=?,npm=?,icon_url=?,screenshots=?,capabilities=?,install_hint=?,source_ids=?,
-		stars=?,downloads=?,published=?,featured=?,synced_at=? WHERE id=?`)
+		stars=?,downloads=?,published=?,featured=?,
+		dsh_range=?,dsh_peer_ranges=?,compat_ver=?,compat_src=?,compat_at=?,synced_at=? WHERE id=?`)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer upd.Close()
 
+	compatChanged := false
 	for _, p := range items {
 		e, exists := index[p.Key]
 		if !exists {
+			peerJSON := p.DSHPeerRanges
+			if strings.TrimSpace(peerJSON) == "" {
+				peerJSON = "[]"
+			}
+			catalogSrc := p.CompatSrc
+			if catalogSrc == "" && (strings.TrimSpace(p.DSHRange) != "" || peerNonEmpty(peerJSON)) {
+				catalogSrc = "catalog"
+				compatChanged = true
+			}
 			_, err = ins.Exec(p.Key, p.Name, p.Owner, p.Title, p.TitleEn, p.Description, p.DescriptionEn, p.Category,
 				p.Categories, p.Tags, p.RepoURL, p.PageURL, p.Homepage, p.NPM, p.IconURL, p.IconLocal,
 				p.Screenshots, p.Capabilities, p.InstallHint, p.SourceIDs, p.Stars, p.Downloads,
-				1, 0, 0, now, now, now)
+				1, 0, 0, now, now, now,
+				p.DSHRange, peerJSON, p.CompatVer, catalogSrc, p.CompatAt)
 			if err != nil {
 				return added, updated, err
 			}
@@ -261,16 +289,53 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 		merged := mergeIDs(e.SourceIDs, sourceID)
 		feat := boolInt(p.Featured || e.Featured)
 		pub := boolInt(p.Published || e.Published)
+		// 兼容元数据合并：npm/github 抓取到的权威结果不被 catalog 同步覆盖；
+		// catalog 只补空，且不覆盖已有的 npm/github 结果
+		peerJSON := p.DSHPeerRanges
+		if strings.TrimSpace(peerJSON) == "" {
+			peerJSON = "[]"
+		}
+		if e.CompatSrc == "npm" || e.CompatSrc == "github" {
+			p.DSHRange, p.DSHPeerRanges = e.DSHRange, e.DSHPeerRanges
+			p.CompatVer, p.CompatSrc, p.CompatAt = e.CompatVer, e.CompatSrc, e.CompatAt
+			peerJSON = e.DSHPeerRanges
+		} else {
+			keepIfEmpty(&p.DSHRange, e.DSHRange)
+			if !peerNonEmpty(peerJSON) {
+				peerJSON = e.DSHPeerRanges
+			}
+			if peerJSON == "" {
+				peerJSON = "[]"
+			}
+			p.CompatVer, p.CompatAt = e.CompatVer, e.CompatAt
+			if p.CompatSrc != "npm" && p.CompatSrc != "github" {
+				if strings.TrimSpace(p.DSHRange) != "" || peerNonEmpty(peerJSON) {
+					p.CompatSrc = "catalog"
+				} else {
+					p.CompatSrc = e.CompatSrc
+				}
+			}
+		}
 		_, err = upd.Exec(p.Name, p.Owner, p.Title, p.TitleEn, p.Description, p.DescriptionEn, p.Category,
 			p.Categories, p.Tags, p.RepoURL, p.PageURL, p.Homepage, p.NPM, p.IconURL, p.Screenshots,
-			p.Capabilities, p.InstallHint, merged, p.Stars, p.Downloads, pub, feat, now, e.ID)
+			p.Capabilities, p.InstallHint, merged, p.Stars, p.Downloads, pub, feat,
+			p.DSHRange, peerJSON, p.CompatVer, p.CompatSrc, p.CompatAt, now, e.ID)
 		if err != nil {
 			return added, updated, err
+		}
+		if e.DSHRange != p.DSHRange || e.DSHPeerRanges != peerJSON || e.CompatSrc != p.CompatSrc {
+			compatChanged = true
 		}
 		updated++
 	}
 	if err := tx.Commit(); err != nil {
 		return added, updated, err
+	}
+	if compatChanged {
+		// 兼容元数据有变化，递增版本号使兼容缓存失效（下次查询时重建）
+		if err := s.BumpCompatRev(); err != nil {
+			return added, updated, err
+		}
 	}
 	return added, updated, nil
 }
@@ -448,6 +513,9 @@ type ListOpts struct {
 	OnlyPub  bool
 	Page     int
 	Size     int
+	// Compat 为 true 且 DSHVersion 合法时，只返回兼容该 DSH 版本的插件
+	Compat     bool
+	DSHVersion string
 }
 
 func (s *Store) ListPlugins(o ListOpts) ([]model.PluginListItem, int64, error) {
@@ -476,6 +544,12 @@ func (s *Store) ListPlugins(o ListOpts) ([]model.PluginListItem, int64, error) {
 	if o.Source != "" {
 		where = append(where, `id IN (SELECT plugin_id FROM plugin_sources WHERE source_name=?)`)
 		args = append(args, o.Source)
+	}
+	if cs, ca, err := s.CompatSQL("", o.DSHVersion, o.Compat); err != nil {
+		return nil, 0, err
+	} else if cs != "" {
+		where = append(where, cs)
+		args = append(args, ca...)
 	}
 	w := strings.Join(where, " AND ")
 
@@ -513,20 +587,44 @@ func (s *Store) ListPlugins(o ListOpts) ([]model.PluginListItem, int64, error) {
 		}
 		out = append(out, model.PluginListItem{Plugin: *p})
 	}
-	// 补充制品状态
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	// 补充制品状态与当前 DSH 版本下的兼容性
+	dshVer := strings.TrimSpace(o.DSHVersion)
+	checkCompat := dshVer != "" && compat.ValidVersion(dshVer)
 	for i := range out {
 		var cnt int
 		var ok int
 		_ = s.db.QueryRow(`SELECT COUNT(*),COALESCE(SUM(artifact_ok),0) FROM versions WHERE plugin_id=?`, out[i].ID).Scan(&cnt, &ok)
 		out[i].ArtifactCount = cnt
 		out[i].HasArtifact = ok > 0
+		if checkCompat {
+			okc, _, req := compat.Evaluate(dshVer, out[i].DSHRange, parsePeerRanges(out[i].DSHPeerRanges))
+			v := okc
+			out[i].CompatOK = &v
+			out[i].CompatReq = req
+		}
 	}
-	return out, total, rows.Err()
+	return out, total, nil
+}
+
+// parsePeerRanges 解析 dsh_peer_ranges JSON 数组
+func parsePeerRanges(s string) []string {
+	t := strings.TrimSpace(s)
+	if t == "" || t == "[]" || t == "null" {
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal([]byte(t), &arr); err != nil {
+		return nil
+	}
+	return arr
 }
 
 // Categories 分类聚合（全部来源）
 func (s *Store) Categories() (map[string]int64, error) {
-	return s.CategoriesBySource("")
+	return s.CategoriesBySource("", "", false)
 }
 
 // searchClause 关键词搜索条件（与列表查询共用口径）；prefix 用于联表查询时的表别名，如 "p."，单表传 ""
@@ -556,15 +654,28 @@ type Facets struct {
 	SourceAll   int64            `json:"source_all"`
 }
 
-// Facets 动态聚合分类与数据源标签数量，随搜索词、来源、分类实时变化
-func (s *Store) Facets(query, source, category string) (*Facets, error) {
+// Facets 动态聚合分类与数据源标签数量，随搜索词、来源、分类实时变化；
+// dshVersion 合法且 compat 为 true 时只统计兼容该 DSH 版本的插件
+func (s *Store) Facets(query, source, category, dshVersion string, compatFilter bool) (*Facets, error) {
 	const base = `published=1 AND id IN (SELECT plugin_id FROM plugin_sources)`
 	f := &Facets{Categories: map[string]int64{}, Sources: []SourceTag{}}
+	cs, cargs, err := s.CompatSQL("", dshVersion, compatFilter)
+	if err != nil {
+		return nil, err
+	}
+	csP, cargsP, err := s.CompatSQL("p.", dshVersion, compatFilter)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1) 分类分布：关键词 + 数据源；空分类也要计入 category_all（「全部」标签）
 	{
 		where := []string{base}
 		args := []any{}
+		if cs != "" {
+			where = append(where, cs)
+			args = append(args, cargs...)
+		}
 		if source != "" {
 			where = append(where, `id IN (SELECT plugin_id FROM plugin_sources WHERE source_name=?)`)
 			args = append(args, source)
@@ -598,6 +709,10 @@ func (s *Store) Facets(query, source, category string) (*Facets, error) {
 	{
 		where := []string{"p.published=1"}
 		args := []any{}
+		if csP != "" {
+			where = append(where, csP)
+			args = append(args, cargsP...)
+		}
 		if category != "" {
 			where = append(where, "p.category=?")
 			args = append(args, category)
@@ -629,6 +744,10 @@ func (s *Store) Facets(query, source, category string) (*Facets, error) {
 	{
 		where := []string{base}
 		args := []any{}
+		if cs != "" {
+			where = append(where, cs)
+			args = append(args, cargs...)
+		}
 		if category != "" {
 			where = append(where, "category=?")
 			args = append(args, category)
@@ -646,7 +765,11 @@ func (s *Store) Facets(query, source, category string) (*Facets, error) {
 
 // CategoriesBySource 分类聚合；source 非空时只统计该数据源下的插件
 // 与列表口径保持一致：仅统计有来源关联的插件，避免「全部」比各数据源之和高出陈旧条目
-func (s *Store) CategoriesBySource(source string) (map[string]int64, error) {
+func (s *Store) CategoriesBySource(source, dshVersion string, compatFilter bool) (map[string]int64, error) {
+	cs, cargs, err := s.CompatSQL("", dshVersion, compatFilter)
+	if err != nil {
+		return nil, err
+	}
 	q := `SELECT category,COUNT(*) FROM plugins WHERE published=1 AND category<>''
 		AND id IN (SELECT plugin_id FROM plugin_sources`
 	args := []any{}
@@ -654,7 +777,12 @@ func (s *Store) CategoriesBySource(source string) (map[string]int64, error) {
 		q += ` WHERE source_name=?`
 		args = append(args, source)
 	}
-	q += `) GROUP BY category ORDER BY COUNT(*) DESC`
+	q += `)`
+	if cs != "" {
+		q += ` AND ` + cs
+		args = append(args, cargs...)
+	}
+	q += ` GROUP BY category ORDER BY COUNT(*) DESC`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -848,10 +976,20 @@ type SourceTag struct {
 	Count int64  `json:"count"`
 }
 
-func (s *Store) SourceTags() ([]SourceTag, error) {
-	rows, err := s.db.Query(`SELECT ps.source_name,COUNT(*) FROM plugin_sources ps
-		JOIN plugins p ON p.id=ps.plugin_id WHERE p.published=1
-		GROUP BY ps.source_name ORDER BY COUNT(*) DESC`)
+func (s *Store) SourceTags(dshVersion string, compatFilter bool) ([]SourceTag, error) {
+	cs, cargs, err := s.CompatSQL("p.", dshVersion, compatFilter)
+	if err != nil {
+		return nil, err
+	}
+	q := `SELECT ps.source_name,COUNT(*) FROM plugin_sources ps
+		JOIN plugins p ON p.id=ps.plugin_id WHERE p.published=1`
+	args := []any{}
+	if cs != "" {
+		q += ` AND ` + cs
+		args = append(args, cargs...)
+	}
+	q += ` GROUP BY ps.source_name ORDER BY COUNT(*) DESC`
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

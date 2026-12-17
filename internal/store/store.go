@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"blazehub/internal/model"
@@ -13,6 +16,11 @@ import (
 
 type Store struct {
 	db *sql.DB
+
+	compatRevMu   sync.Mutex
+	compatRev     int64
+	compatBuildMu sync.Mutex
+	compatMeta    map[string]int64
 }
 
 // Open 连接 MySQL 并执行迁移。dsn 由 config.DSN() 生成
@@ -32,6 +40,7 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.loadCompatRev()
 	return s, nil
 }
 
@@ -58,7 +67,88 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate: %w | %s", err, stmt)
 		}
 	}
+	return s.migrateCompat()
+}
+
+// migrateCompat 兼容性元数据字段与兼容缓存表（老库升级时补列）
+func (s *Store) migrateCompat() error {
+	cols := []struct{ name, ddl string }{
+		// dsh_range 用 TEXT：部分插件把历史版本逐个写进 engines.dsh，范围字符串可超过 1KB
+		{"dsh_range", "ALTER TABLE plugins ADD COLUMN dsh_range TEXT NULL"},
+		{"dsh_peer_ranges", "ALTER TABLE plugins ADD COLUMN dsh_peer_ranges TEXT NULL"},
+		{"compat_ver", "ALTER TABLE plugins ADD COLUMN compat_ver VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"compat_src", "ALTER TABLE plugins ADD COLUMN compat_src VARCHAR(24) NOT NULL DEFAULT ''"},
+		{"compat_at", "ALTER TABLE plugins ADD COLUMN compat_at VARCHAR(32) NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		var cnt int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='plugins' AND column_name=?`, c.name).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt == 0 {
+			if _, err := s.db.Exec(c.ddl); err != nil {
+				return fmt.Errorf("migrate plugins.%s: %w", c.name, err)
+			}
+		}
+	}
+	// 早期版本把 dsh_range 建成了 VARCHAR(512)，升级为 TEXT 避免超长范围写入失败
+	var dtype string
+	if err := s.db.QueryRow(`SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='plugins' AND column_name='dsh_range'`).Scan(&dtype); err == nil {
+		switch strings.ToLower(dtype) {
+		case "text", "mediumtext", "longtext":
+		default:
+			if _, err := s.db.Exec(`ALTER TABLE plugins MODIFY COLUMN dsh_range TEXT NULL`); err != nil {
+				return fmt.Errorf("migrate plugins.dsh_range to TEXT: %w", err)
+			}
+		}
+	}
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS plugin_compat_cache (
+			dsh_version VARCHAR(64) NOT NULL,
+			plugin_id BIGINT NOT NULL,
+			ok TINYINT(1) NOT NULL DEFAULT 1,
+			PRIMARY KEY (dsh_version, plugin_id),
+			KEY idx_pcc_ok (dsh_version, ok)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS plugin_compat_meta (
+			dsh_version VARCHAR(64) NOT NULL PRIMARY KEY,
+			rev BIGINT NOT NULL DEFAULT 0,
+			built_at VARCHAR(32) NOT NULL DEFAULT ''
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate compat: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *Store) loadCompatRev() {
+	s.compatMeta = map[string]int64{}
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE plug_key='compat_rev'`).Scan(&v); err == nil {
+		if n, e := strconv.ParseInt(v, 10, 64); e == nil {
+			s.compatRev = n
+		}
+	}
+}
+
+// CompatRev 当前兼容元数据版本号（元数据变更后递增，用于失效兼容缓存）
+func (s *Store) CompatRev() int64 {
+	s.compatRevMu.Lock()
+	defer s.compatRevMu.Unlock()
+	return s.compatRev
+}
+
+// BumpCompatRev 元数据更新后递增版本号并持久化
+func (s *Store) BumpCompatRev() error {
+	s.compatRevMu.Lock()
+	s.compatRev++
+	rev := s.compatRev
+	s.compatRevMu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO settings(plug_key,value) VALUES('compat_rev',?) ON DUPLICATE KEY UPDATE value=VALUES(value)`, strconv.FormatInt(rev, 10))
+	return err
 }
 
 // ---------- 时间辅助 ----------

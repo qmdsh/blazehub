@@ -151,7 +151,7 @@ curl -fsSL "<本站>/api/install/<key>?profile=web" | sh
 
 ## DSH 客户端插件：账号绑定 + 收藏跨机器同步
 
-`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。点「详情」在面板内弹窗查看描述、能力、版本与本地镜像状态，并可直接**一键安装到本地当前 DSH profile**（优先下载本站已镜像制品；尚未镜像时自动回退到 `install_hint`/npm/GitHub 源站安装，安装结果会提示已启用或需重启 DSH）。面板顶部还会自动对比站点的 `/plugin/version.json`，有新版本时显示「更新到 vX.Y.Z」按钮，可直接把**市场插件自身**更新到最新版。
+`plugin/` 是一个完整的 DSH bundle（Host 半 + Client 半），安装后在 DSH 侧栏出现 **「BlazeHub 市场」** 入口：直接浏览本站插件、点 ☆ 收藏，收藏跟当前 DSH 登录的 DeepSeek 账号走，换一台机器登录同一账号即可看到之前的收藏。点「详情」在面板内弹窗查看描述、能力、版本与本地镜像状态，并可直接**一键安装到本地当前 DSH profile**（优先下载本站已镜像制品；尚未镜像时自动回退到 `install_hint`/npm/GitHub 源站安装，安装结果会提示已启用或需重启 DSH）。面板顶部还会自动对比站点的 `/plugin/version.json`，有新版本时显示「更新到 vX.Y.Z」按钮，可直接把**市场插件自身**更新到最新版。「全部插件」默认开启 **「仅显示兼容当前 DSH 版本的插件」** 过滤（按本机 DSH 运行时版本判定 `engines.dsh` / `@deepseek-ai/dsh*` peerDependencies，与 DSH 安装时的 `evaluatePluginCompatibility` 规则一致），并显示已过滤掉的不兼容插件数量；关闭过滤后可查看全部插件，不兼容的卡片会标红并在详情弹窗中禁用一键安装。来源/分类标签计数随搜索与兼容过滤实时联动。
 
 ### 安装
 
@@ -225,7 +225,8 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 ### 插件注册的同源接口（需 DSH 已认证 Cookie，插件内部使用）
 
 - `GET /blazehub/status`、`POST /blazehub/rebind`：绑定状态 / 强制重新绑定
-- `GET /blazehub/plugins?q=&category=&source=&sort=&page=&size=`、`GET /blazehub/categories?source=`、`GET /blazehub/sources`：本站数据的只读代理
+- `GET /blazehub/plugins?q=&category=&source=&sort=&page=&size=&compat=1`、`GET /blazehub/facets?q=&category=&source=&compat=1`、`GET /blazehub/categories?source=&compat=1`、`GET /blazehub/sources?compat=1`：本站数据的只读代理；Host 会自动注入本机 DSH 版本 `dsh`，`compat=1` 时只返回兼容该版本的插件
+- `GET /blazehub/compat`：返回 Host 探测到的本机 DSH 运行时版本 `{ dsh_version, supported }`（读取 app.asar 内 `@deepseek-ai/dsh-app-boot/package.json`，兜底 `runtime/primary-runtime/runtime.json` 的 `desktopVersion` 与 `dsh/package.json`；可用 `BLAZEHUB_DSH_VERSION` / `DSH_VERSION` 覆盖）
 - `GET /blazehub/favorites?q=&page=&size=`、`POST /blazehub/favorites {key, action}`：收藏列表与增删
 - `GET /blazehub/detail?key=`：插件详情（描述、能力、版本与镜像状态、来源、图标与截图地址）
 - `GET /blazehub/media?u=`：详情弹窗的图标/截图图片代理——经本站 `/api/media?u=` 下载并缓存后返回图片（校验 http(s) 与 `image/*`，单张上限 12 MB）；客户端用同源地址加载，浏览器不直接接触外链图床
@@ -248,7 +249,15 @@ https://你的域名/plugin/blazehub-client-latest.tgz
 
 ## API
 
-公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/plugins/export`（全量已发布插件精简元数据，NDJSON 流式输出，`Accept-Encoding: gzip` 时压缩，供 AI 知识库拉取）、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
+公开（无鉴权）：`/api/health`、`/api/meta`、`/api/plugins`、`/api/plugins/:key`、`/api/plugins/export`（全量已发布插件精简元数据，NDJSON 流式输出，`Accept-Encoding: gzip` 时压缩，供 AI 知识库拉取）、`/api/facets`（分类与来源标签实时计数，受 `q`/`source`/`category` 约束）、`/api/categories`（支持 `?source=` 按源聚合）、`/api/sources`、`/api/stats`、`/api/media?u=`、`/api/install/:key`、`/api/artifacts/:id/download`、`POST /api/submit`（提交插件）
+
+### 按 DSH 版本过滤（兼容性元数据）
+
+`/api/plugins`、`/api/facets`、`/api/categories`、`/api/sources` 支持 `compat=1&dsh=<版本号>`：只返回兼容该 DSH 版本的插件（规则与 DSH 运行时一致：有 `engines.dsh` 只看它，否则要求所有 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peerDependencies 都满足，范围用 npm semver 且 `includePrerelease`）。
+
+- 列表响应在带 `dsh` 时附带 `compat: { dsh, enabled, filtered?, unfiltered_total? }`，每项附带 `compat_ok` 与不兼容时的 `compat_req`；详情 `/api/plugins/:key?dsh=` 附带 `compat: { dsh, compatible, known, requirement, source, version }`。
+- 兼容元数据来源：`plugins.dsh_range` / `plugins.dsh_peer_ranges` / `compat_ver` / `compat_src`（`catalog` 来自 format-1 数据源的 `versions[].engines.dsh`；`npm` 来自 npm registry latest 清单；`github` 来自仓库 HEAD 的 `package.json`）。服务启动后后台任务每 10 秒补全一批（npm 7 天内不重复检查、GitHub 14 天），可用 `BLAZEHUB_COMPAT_ENRICH=0` 关闭，或用 `BLAZEHUB_NPM_REGISTRY` 指定 npm 镜像源。
+- 判定结果按 DSH 版本缓存在 `plugin_compat_cache`（`plugin_compat_meta` 记录版本与元数据修订号）；元数据变化时增量刷新单插件缓存，整表同步变更兼容字段时递增修订号后重建；最多同时缓存 16 个 DSH 版本，超出淘汰最旧版本。语义化版本实现位于 `internal/compat`，与 node-semver 的差分测试见 `internal/compat/semver_oracle_test.go`。
 
 账号与收藏（`Authorization: Bearer <token>`）：
 - `POST /api/auth/dsh`：body `{ dsh_token, client?, device?, client_profile? }`，用 DSH 登录凭据换取本站令牌；token 失效返回 401 `dsh_token_invalid`，平台校验失败返回 502 `platform_verify_failed`

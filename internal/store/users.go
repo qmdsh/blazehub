@@ -161,7 +161,8 @@ func (s *Store) ListFavorites(userID int64, q string, page, size int) ([]model.P
 	args2 := append(append([]any{}, args...), size, (page-1)*size)
 	const favCols = `p.id,p.plug_key,p.name,p.owner,p.title,p.title_en,p.description,p.description_en,p.category,p.categories,p.tags,
 		p.repo_url,p.page_url,p.homepage,p.npm,p.icon_url,p.icon_local,p.screenshots,p.capabilities,p.install_hint,p.source_ids,
-		p.stars,p.downloads,p.published,p.featured,p.local_edit,p.created_at,p.updated_at,p.synced_at`
+		p.stars,p.downloads,p.published,p.featured,p.local_edit,p.created_at,p.updated_at,p.synced_at,
+		COALESCE(p.dsh_range,''),COALESCE(p.dsh_peer_ranges,''),p.compat_ver,p.compat_src,p.compat_at`
 	rows, err := s.db.Query(`SELECT `+favCols+` FROM plugins p JOIN favorites f ON f.plugin_id=p.id
 		WHERE `+w+` ORDER BY f.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, args2...)
 	if err != nil {

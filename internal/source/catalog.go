@@ -179,7 +179,7 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 	}
 
 	// format-1 版本数组：取第一条（约定按 SemVer 降序），同时提取 npm / commit 与发布时间
-	var repoRef, npmCandidate string
+	var repoRef, npmCandidate, dshRange string
 	var releasedFromVersion *time.Time
 	if vs, ok := m["versions"].([]any); ok {
 		for _, raw := range vs {
@@ -198,6 +198,11 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 				if ts, ok := vm["publishTimestamp"].(float64); ok && ts > 0 {
 					t := time.Unix(int64(ts), 0)
 					releasedFromVersion = &t
+				}
+			}
+			if em, ok := vm["engines"].(map[string]any); ok && dshRange == "" {
+				if dr, ok := em["dsh"].(string); ok && strings.TrimSpace(dr) != "" {
+					dshRange = strings.TrimSpace(dr)
 				}
 			}
 			if sm, ok := vm["source"].(map[string]any); ok {
@@ -269,5 +274,6 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 		Downloads:    downloads,
 		ReleasedAt:   released,
 		IsPre:        strings.Contains(strings.ToLower(version), "beta") || strings.Contains(strings.ToLower(version), "rc") || strings.Contains(strings.ToLower(version), "alpha"),
+		DSHRange:     dshRange,
 	}
 }
