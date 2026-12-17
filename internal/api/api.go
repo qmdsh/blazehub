@@ -34,6 +34,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/plugins/", a.pluginDetail)
 	mux.HandleFunc("GET /api/categories", a.categories)
 	mux.HandleFunc("GET /api/sources", a.sources)
+	mux.HandleFunc("GET /api/facets", a.facets)
 	mux.HandleFunc("GET /api/stats", a.stats)
 	mux.HandleFunc("POST /api/submit", a.submit)
 	mux.HandleFunc("POST /api/auth/dsh", a.authDsh)
@@ -130,6 +131,32 @@ func (a *API) sources(w http.ResponseWriter, r *http.Request) {
 		tags = append(tags, store.SourceTag{Name: manual, Count: 0})
 	}
 	jsonOut(w, 200, tags)
+}
+
+// facets 筛选标签动态聚合：分类与数据源的数量随搜索词 / 当前筛选联动
+func (a *API) facets(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f, err := a.store.Facets(
+		strings.TrimSpace(q.Get("q")),
+		strings.TrimSpace(q.Get("source")),
+		strings.TrimSpace(q.Get("category")),
+	)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	manual := a.holder.Current().ManualSourceName()
+	found := false
+	for _, t := range f.Sources {
+		if t.Name == manual {
+			found = true
+			break
+		}
+	}
+	if !found {
+		f.Sources = append(f.Sources, store.SourceTag{Name: manual, Count: 0})
+	}
+	jsonOut(w, 200, f)
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {

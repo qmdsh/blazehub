@@ -465,11 +465,9 @@ func (s *Store) ListPlugins(o ListOpts) ([]model.PluginListItem, int64, error) {
 		args = append(args, o.Category)
 	}
 	if o.Query != "" {
-		q := "%" + o.Query + "%"
-		where = append(where, `(name LIKE ? OR owner LIKE ? OR title LIKE ? OR title_en LIKE ? OR description LIKE ? OR description_en LIKE ? OR npm LIKE ?)`)
-		for i := 0; i < 7; i++ {
-			args = append(args, q)
-		}
+		sc, sargs := searchClause(o.Query, "")
+		where = append(where, sc)
+		args = append(args, sargs...)
 	}
 	if o.Tag != "" {
 		where = append(where, "tags LIKE ?")
@@ -529,6 +527,121 @@ func (s *Store) ListPlugins(o ListOpts) ([]model.PluginListItem, int64, error) {
 // Categories 分类聚合（全部来源）
 func (s *Store) Categories() (map[string]int64, error) {
 	return s.CategoriesBySource("")
+}
+
+// searchClause 关键词搜索条件（与列表查询共用口径）；prefix 用于联表查询时的表别名，如 "p."，单表传 ""
+func searchClause(query, prefix string) (string, []any) {
+	if query == "" {
+		return "", nil
+	}
+	like := "%" + query + "%"
+	cols := []string{"name", "owner", "title", "title_en", "description", "description_en", "npm"}
+	parts := make([]string, 0, len(cols))
+	args := make([]any, 0, len(cols))
+	for _, c := range cols {
+		parts = append(parts, prefix+c+" LIKE ?")
+		args = append(args, like)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+// Facets 筛选标签的动态聚合结果：
+//   - Categories 受关键词 + 数据源约束，不应用当前分类（否则只剩选中的那一个）
+//   - Sources 受关键词 + 分类约束，不应用当前数据源（否则只剩选中的那一个）
+//   - CategoryAll / SourceAll 分别对应「全部」标签下的命中数量
+type Facets struct {
+	Categories  map[string]int64 `json:"categories"`
+	CategoryAll int64            `json:"category_all"`
+	Sources     []SourceTag      `json:"sources"`
+	SourceAll   int64            `json:"source_all"`
+}
+
+// Facets 动态聚合分类与数据源标签数量，随搜索词、来源、分类实时变化
+func (s *Store) Facets(query, source, category string) (*Facets, error) {
+	const base = `published=1 AND id IN (SELECT plugin_id FROM plugin_sources)`
+	f := &Facets{Categories: map[string]int64{}, Sources: []SourceTag{}}
+
+	// 1) 分类分布：关键词 + 数据源；空分类也要计入 category_all（「全部」标签）
+	{
+		where := []string{base}
+		args := []any{}
+		if source != "" {
+			where = append(where, `id IN (SELECT plugin_id FROM plugin_sources WHERE source_name=?)`)
+			args = append(args, source)
+		}
+		if sc, sa := searchClause(query, ""); sc != "" {
+			where = append(where, sc)
+			args = append(args, sa...)
+		}
+		rows, err := s.db.Query(`SELECT category,COUNT(*) FROM plugins WHERE `+strings.Join(where, " AND ")+` GROUP BY category`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var k string
+			var n int64
+			if err := rows.Scan(&k, &n); err != nil {
+				return nil, err
+			}
+			f.CategoryAll += n
+			if k != "" {
+				f.Categories[k] = n
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 2) 数据源分布：关键词 + 分类
+	{
+		where := []string{"p.published=1"}
+		args := []any{}
+		if category != "" {
+			where = append(where, "p.category=?")
+			args = append(args, category)
+		}
+		if sc, sa := searchClause(query, "p."); sc != "" {
+			where = append(where, sc)
+			args = append(args, sa...)
+		}
+		rows, err := s.db.Query(`SELECT ps.source_name,COUNT(DISTINCT p.id) FROM plugin_sources ps
+			JOIN plugins p ON p.id=ps.plugin_id WHERE `+strings.Join(where, " AND ")+`
+			GROUP BY ps.source_name ORDER BY COUNT(DISTINCT p.id) DESC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t SourceTag
+			if err := rows.Scan(&t.Name, &t.Count); err != nil {
+				return nil, err
+			}
+			f.Sources = append(f.Sources, t)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 3) 跨来源去重后的全部命中（含未分类）
+	{
+		where := []string{base}
+		args := []any{}
+		if category != "" {
+			where = append(where, "category=?")
+			args = append(args, category)
+		}
+		if sc, sa := searchClause(query, ""); sc != "" {
+			where = append(where, sc)
+			args = append(args, sa...)
+		}
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM plugins WHERE `+strings.Join(where, " AND "), args...).Scan(&f.SourceAll); err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
 }
 
 // CategoriesBySource 分类聚合；source 非空时只统计该数据源下的插件

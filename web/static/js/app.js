@@ -1,13 +1,13 @@
-/* 首页：列表 / 搜索 / 分类 / 分页 */
-let state = { q: '', category: '', source: '', sort: 'stars', page: 1, size: 24, total: 0, catMap: {}, };
-let catSeq = 0, listSeq = 0;
+/* 首页：列表 / 搜索 / 分类 / 数据源标签联动 / 分页 */
+let state = { q: '', category: '', source: '', sort: 'stars', page: 1, size: 24, total: 0, facets: null };
+let facetSeq = 0, listSeq = 0;
 
 document.addEventListener('DOMContentLoaded', async () => {
   // 支持从详情页标签跳转 ?source=xxx
   const initSource = new URLSearchParams(location.search).get('source') || '';
   state.source = initSource;
   bindSearch();
-  await Promise.all([loadStats(), loadCategories(), loadSources()]);
+  await Promise.all([loadStats(), loadFacets()]);
   updateTitle();
   await loadPlugins(1);
 });
@@ -18,28 +18,62 @@ function syncURL() {
   history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
 }
 
-async function loadSources() {
+// 拉取并渲染数据源 / 分类标签的实时计数（随搜索词、来源、分类联动）
+async function loadFacets() {
+  const seq = ++facetSeq;
+  const p = new URLSearchParams({ q: state.q, source: state.source, category: state.category });
   try {
-    const list = await api('/api/sources');
-    const box = $('#sourceTabs');
-    if (!box) return;
-    let html = `<div class="source-tab${state.source ? '' : ' active'}" data-src="">全部来源 <span class="n">${fmtNum(state.srcTotalAll || '')}</span></div>`;
-    list.forEach(s => {
-      html += `<div class="source-tab${state.source === s.name ? ' active' : ''}" data-src="${esc(s.name)}" title="${esc(s.name)}">${esc(shortSource(s.name))} <span class="n">${fmtNum(s.count)}</span></div>`;
-    });
-    box.innerHTML = html;
-    $$('.source-tab', box).forEach(t => t.onclick = () => {
-      if (state.source === t.dataset.src) return;
-      $$('.source-tab', box).forEach(x => x.classList.remove('active'));
-      t.classList.add('active');
-      state.source = t.dataset.src;
-      // 切换数据源后重置分类，等下面标签按新数据源重新聚合
-      state.category = '';
-      syncURL();
-      updateTitle();
-      Promise.all([loadCategories(), loadPlugins(1)]);
-    });
+    const f = await api('/api/facets?' + p);
+    if (seq !== facetSeq) return; // 已有更新的请求，丢弃旧响应
+    state.facets = f;
+    renderSources(f);
+    renderCategories(f);
   } catch (e) { console.warn(e); }
+}
+
+function renderSources(f) {
+  const box = $('#sourceTabs');
+  if (!box) return;
+  const filtered = state.q !== '' || state.category !== '';
+  const list = (f.sources || []).filter(s => !filtered || s.count > 0 || s.name === state.source);
+  let html = `<div class="source-tab${state.source ? '' : ' active'}" data-src="">全部来源 <span class="n">${fmtNum(f.source_all || 0)}</span></div>`;
+  list.forEach(s => {
+    html += `<div class="source-tab${state.source === s.name ? ' active' : ''}" data-src="${esc(s.name)}" title="${esc(s.name)}">${esc(shortSource(s.name))} <span class="n">${fmtNum(s.count)}</span></div>`;
+  });
+  box.innerHTML = html;
+  $$('.source-tab', box).forEach(t => t.onclick = () => {
+    if (state.source === t.dataset.src) return;
+    state.source = t.dataset.src;
+    // 切换数据源后重置分类，分类标签按新数据源重新聚合
+    state.category = '';
+    syncURL();
+    updateTitle();
+    Promise.all([loadFacets(), loadPlugins(1)]);
+  });
+}
+
+function renderCategories(f) {
+  const box = $('#cats');
+  if (!box) return;
+  const counts = f.categories || {};
+  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  // 搜索时只展示有命中的分类；无搜索时保持原来只展示前 20 个
+  let shown = state.q !== '' ? entries : entries.slice(0, 20);
+  // 当前选中的分类即使命中为 0 也保留在标签里，方便取消选择
+  if (state.category && !shown.some(([code]) => code === state.category)) {
+    shown = [[state.category, counts[state.category] || 0], ...shown];
+  }
+  let html = `<div class="chip${state.category ? '' : ' active'}" data-cat="">全部 <span style="opacity:.5">${f.category_all || 0}</span></div>`;
+  shown.forEach(([code, n]) => {
+    html += `<div class="chip${state.category === code ? ' active' : ''}" data-cat="${esc(code)}">${esc(catName(code))} <span style="opacity:.5">${n}</span></div>`;
+  });
+  box.innerHTML = html;
+  $$('.chip', box).forEach(c => c.onclick = () => {
+    if (state.category === c.dataset.cat) return;
+    state.category = c.dataset.cat;
+    updateTitle();
+    Promise.all([loadFacets(), loadPlugins(1)]);
+  });
 }
 
 function updateTitle() {
@@ -57,11 +91,13 @@ function bindSearch() {
   const onInput = v => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      state.q = v.trim();
+      const q = v.trim();
+      if (q === state.q) return;
+      state.q = q;
       if (top && top.value !== v) top.value = v;
       if (hero && hero.value !== v) hero.value = v;
-      loadPlugins(1);
-    }, 280);
+      Promise.all([loadFacets(), loadPlugins(1)]);
+    }, 240);
   };
   if (hero) hero.oninput = () => onInput(hero.value);
   if (top) top.oninput = () => onInput(top.value);
@@ -77,29 +113,6 @@ async function loadStats() {
     $('#s-artifacts').textContent = fmtNum(s.artifacts);
     $('#s-sources').textContent = fmtNum(s.sources);
     $('#s-installs').textContent = fmtNum(s.installs);
-  } catch (e) { console.warn(e); }
-}
-
-async function loadCategories() {
-  const seq = ++catSeq;
-  try {
-    const qs = state.source ? '?source=' + encodeURIComponent(state.source) : '';
-    const map = await api('/api/categories' + qs);
-    if (seq !== catSeq) return; // 已有更新的数据源请求，丢弃旧响应
-    state.catMap = map;
-    const box = $('#cats');
-    let html = `<div class="chip${state.category ? '' : ' active'}" data-cat="">全部</div>`;
-    Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 20).forEach(([code, n]) => {
-      html += `<div class="chip${state.category === code ? ' active' : ''}" data-cat="${esc(code)}">${esc(catName(code))} <span style="opacity:.5">${n}</span></div>`;
-    });
-    box.innerHTML = html;
-    $$('.chip', box).forEach(c => c.onclick = () => {
-      $$('.chip', box).forEach(x => x.classList.remove('active'));
-      c.classList.add('active');
-      state.category = c.dataset.cat;
-      updateTitle();
-      loadPlugins(1);
-    });
   } catch (e) { console.warn(e); }
 }
 
