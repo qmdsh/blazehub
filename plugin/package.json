@@ -1,7 +1,7 @@
 {
   "name": "blazehub-client",
-  "version": "2.2.0",
-  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览、收藏、查看详情弹窗、一键安装插件到本地并支持市场插件自更新；按本机 DSH 版本自动过滤不兼容插件（可关闭查看全部并标注不兼容项）；AI 智能推荐（选择本地已配置模型，将全量插件构成本地 Wiki 知识库并推荐 Top 10），收藏跨机器同步",
+  "version": "2.3.0",
+  "description": "BlazeHub 插件市场客户端：在 DSH 内绑定当前 DeepSeek 登录账号，浏览、收藏、查看详情弹窗、一键安装插件到本地并支持市场插件自更新；按本机 DSH 版本自动过滤不兼容插件（可关闭查看全部并标注不兼容项），AI 智能推荐同样自动排除不兼容当前 DSH 版本的插件；支持选择本地已配置模型将全量插件构成本地 Wiki 知识库并推荐 Top 10，收藏跨机器同步",
   "type": "module",
   "main": "lib/index.js",
   "files": [

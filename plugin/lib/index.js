@@ -283,7 +283,7 @@ export function apply(ctx, config = {}) {
   // 正在执行的一键安装（同一插件防重复触发）
   const installing = new Map()
   // AI 智能推荐（本地模型 + 本地 Wiki 知识库）
-  const ai = createAI({ ctx, serverUrl, dshHome })
+  const ai = createAI({ ctx, serverUrl, dshHome, getDshVersion: dshRuntimeVersion })
 
   async function ensureBound(force = false) {
     if (inflight) {

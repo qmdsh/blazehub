@@ -1068,7 +1068,8 @@ func (s *Store) StreamExportPlugins(ctx context.Context, fn func(model.ExportPlu
 		p.stars,p.downloads,p.featured,
 		EXISTS(SELECT 1 FROM versions v WHERE v.plugin_id=p.id AND v.artifact_ok=1),
 		COALESCE((SELECT v.ver FROM versions v WHERE v.plugin_id=p.id ORDER BY v.is_pre ASC, v.id DESC LIMIT 1), ''),
-		p.synced_at
+		p.synced_at,
+		COALESCE(p.dsh_range,''),COALESCE(p.dsh_peer_ranges,'')
 		FROM plugins p
 		WHERE p.published=1 AND p.id IN (SELECT plugin_id FROM plugin_sources)
 		ORDER BY p.id`)
@@ -1090,13 +1091,18 @@ func (s *Store) StreamExportPlugins(ctx context.Context, fn func(model.ExportPlu
 		var desc, descEn, synced string
 		if err := rows.Scan(&e.Key, &e.Name, &e.Title, &e.TitleEn, &e.Owner, &e.Category, &e.Categories, &e.Tags,
 			&desc, &descEn, &e.Capabilities, &e.NPM, &e.RepoURL, &e.InstallHint,
-			&e.Stars, &e.Downloads, &featured, &hasArt, &e.LatestVersion, &synced); err != nil {
+			&e.Stars, &e.Downloads, &featured, &hasArt, &e.LatestVersion, &synced,
+			&e.DSHRange, &e.DSHPeerRanges); err != nil {
 			return err
 		}
 		e.Description = truncDesc(desc, 600)
 		e.DescriptionEn = truncDesc(descEn, 400)
 		e.Featured = featured == 1
 		e.HasArtifact = hasArt == 1
+		switch strings.TrimSpace(e.DSHPeerRanges) {
+		case "", "[]", "null":
+			e.DSHPeerRanges = ""
+		}
 		if t, err := time.Parse(time.RFC3339, synced); err == nil {
 			e.UpdatedAt = t.UTC().Format("2006-01-02")
 		}

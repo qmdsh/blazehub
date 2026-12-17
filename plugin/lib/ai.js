@@ -10,6 +10,11 @@
 import { createWriteStream, promises as fs } from 'node:fs'
 import { once } from 'node:events'
 import path from 'node:path'
+import { evaluateCompat } from './compat.js'
+
+// 本地知识库格式版本：v2 起条目带 DSH 版本要求字段（dsh_range / dsh_peer_ranges），
+// 用于按本机 DSH 运行时版本过滤不兼容插件
+const KB_VERSION = 2
 
 const CAT_NAMES = {
   agi: 'AGI 架构', ui: 'UI 增强', tools: '工具与扩展', tool: '工具能力', usage: '用量计费',
@@ -221,8 +226,11 @@ function cleanReason(v) {
   return Array.from(s).slice(0, 80).join('')
 }
 
-export function createAI({ ctx, serverUrl, dshHome }) {
+export function createAI({ ctx, serverUrl, dshHome, getDshVersion }) {
   const baseUrl = String(serverUrl || '').replace(/\/+$/, '')
+  const currentDshVersion = () => {
+    try { return typeof getDshVersion === 'function' ? String(getDshVersion() || '').trim() : '' } catch { return '' }
+  }
   const baseDir = () => path.join(dshHome(), 'blazehub')
   const configFile = () => path.join(baseDir(), 'ai.json')
   const wikiDir = () => path.join(baseDir(), 'wiki')
@@ -233,7 +241,7 @@ export function createAI({ ctx, serverUrl, dshHome }) {
     running: false, phase: '', done: 0, total: 0, message: '', startedAt: 0, finishedAt: 0, error: '',
   }
   let recommendBusy = false
-  let catalogCache = { mtimeMs: 0, entries: null }
+  let catalogCache = { mtimeMs: 0, entries: null, ver: '', incompatible: 0 }
   let cleanupDone = false
 
   function logWarn(...args) {
@@ -366,6 +374,7 @@ export function createAI({ ctx, serverUrl, dshHome }) {
       models: lm.models,
       default_model: lm.default_model,
       models_error: lm.models.length ? '' : (lm.error || ''),
+      dsh_version: currentDshVersion(),
       kb: {
         ready: !!(meta && Number(meta.count) > 0),
         count: meta ? Number(meta.count) || 0 : 0,
@@ -373,6 +382,7 @@ export function createAI({ ctx, serverUrl, dshHome }) {
         bytes: meta ? Number(meta.bytes) || 0 : 0,
         categories: meta && meta.categories ? meta.categories : {},
         path: wikiDir(),
+        compat: !!(meta && Number(meta.version || 1) >= KB_VERSION),
       },
       build: { ...buildState },
       recommend_busy: recommendBusy,
@@ -484,6 +494,8 @@ export function createAI({ ctx, serverUrl, dshHome }) {
           has_artifact: !!e.has_artifact,
           latest_version: String(e.latest_version || ''),
           updated_at: String(e.updated_at || ''),
+          dsh_range: String(e.dsh_range || ''),
+          dsh_peer_ranges: String(e.dsh_peer_ranges || ''),
         }
         buf.push(JSON.stringify(entry) + '\n')
         const ck = normalizeCatKey(entry.category)
@@ -572,14 +584,14 @@ export function createAI({ ctx, serverUrl, dshHome }) {
         bytes,
         categories: Object.fromEntries(catLinks.map((c) => [c.code, c.count])),
         server_url: baseUrl,
-        version: 1,
+        version: KB_VERSION,
       }
       await fs.writeFile(path.join(tmpWiki, 'meta.json'), JSON.stringify(meta, null, 2), { mode: 0o600 })
 
       await fs.rm(wikiDir(), { recursive: true, force: true })
       await fs.rename(tmpWiki, wikiDir())
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
-      catalogCache = { mtimeMs: 0, entries: null }
+      catalogCache = { mtimeMs: 0, entries: null, ver: '', incompatible: 0 }
 
       buildState = {
         running: false,
@@ -627,14 +639,34 @@ export function createAI({ ctx, serverUrl, dshHome }) {
     return { ok: true, started: true }
   }
 
-  async function loadCatalog() {
+  // 给知识库条目挂上按当前 DSH 版本判定的兼容结果（同一版本只算一次）
+  function applyCompat(entries, ver) {
+    let incompatible = 0
+    for (const e of entries) {
+      if (!ver) {
+        e._compatAllowed = true
+        e._compatKnown = false
+        continue
+      }
+      const r = evaluateCompat(ver, e.dsh_range, e.dsh_peer_ranges)
+      e._compatKnown = r.known
+      e._compatAllowed = r.compatible
+      if (r.known && !r.compatible) incompatible++
+    }
+    return incompatible
+  }
+
+  async function loadCatalog(runtimeVersion) {
+    const ver = String(runtimeVersion || '').trim()
     let st
     try {
       st = await fs.stat(catalogFile())
     } catch {
-      return { entries: [] }
+      return { entries: [], incompatible: 0 }
     }
-    if (catalogCache.entries && catalogCache.mtimeMs === st.mtimeMs) return { entries: catalogCache.entries }
+    if (catalogCache.entries && catalogCache.mtimeMs === st.mtimeMs && catalogCache.ver === ver) {
+      return { entries: catalogCache.entries, incompatible: catalogCache.incompatible }
+    }
     if (st.size > capLimit()) {
       // 理论上不会超过；若过大则仍然读取但仅保留关键字段
       logWarn('知识库索引较大:', st.size)
@@ -648,16 +680,18 @@ export function createAI({ ctx, serverUrl, dshHome }) {
         if (e && e.key) entries.push(prepareEntry(e))
       } catch {}
     }
-    catalogCache = { mtimeMs: st.mtimeMs, entries }
-    return { entries }
+    const incompatible = applyCompat(entries, ver)
+    catalogCache = { mtimeMs: st.mtimeMs, entries, ver, incompatible }
+    return { entries, incompatible }
   }
 
-  async function retrieveCandidates(query, limit) {
-    const { entries } = await loadCatalog()
+  async function retrieveCandidates(query, limit, runtimeVersion) {
+    const { entries, incompatible } = await loadCatalog(runtimeVersion)
     const tq = tokenizeQuery(query)
     const extraCats = guessCategories(tq.raw)
     const scored = []
     for (const e of entries) {
+      if (e._compatAllowed === false) continue
       const sc = scoreEntry(e, tq, extraCats)
       if (sc > 0) scored.push([sc, e])
     }
@@ -678,12 +712,12 @@ export function createAI({ ctx, serverUrl, dshHome }) {
       const byPop = entries.slice().sort((a, b) => b._pop - a._pop)
       for (const e of byPop) {
         if (picked.length >= Math.min(limit, 30)) break
-        if (seen.has(e.key)) continue
+        if (seen.has(e.key) || e._compatAllowed === false) continue
         picked.push({ score: e._pop * 0.2, entry: e })
         seen.add(e.key)
       }
     }
-    return picked
+    return { picked, incompatible }
   }
 
   function buildCandidateText(picked) {
@@ -758,20 +792,35 @@ export function createAI({ ctx, serverUrl, dshHome }) {
     if (!meta || !Number(meta.count)) {
       return { ok: false, error: 'kb_missing', message: '本地知识库尚未构建，请先点击「构建本地知识库」' }
     }
+    if (Number(meta.version || 1) < KB_VERSION) {
+      // 旧版知识库缺少 DSH 版本要求字段：后台自动重建，避免推荐出不兼容插件
+      if (!buildState.running) startBuild().catch(() => {})
+      return {
+        ok: false, error: 'kb_outdated',
+        message: '本地知识库正在后台更新以补充 DSH 版本兼容信息，请稍候再试（可回到面板查看构建进度）',
+      }
+    }
     if (recommendBusy) return { ok: false, error: 'busy', message: '正在推荐中，请等待当前请求完成' }
     recommendBusy = true
     const startedAt = Date.now()
+    const dshVersion = currentDshVersion()
     try {
-      const picked = await retrieveCandidates(q, 60)
+      const { picked, incompatible } = await retrieveCandidates(q, 60, dshVersion)
       if (!picked.length) {
-        return { ok: false, error: 'no_candidates', message: '本地知识库中没有检索到相关插件，请换个描述或重新构建知识库' }
+        return {
+          ok: false, error: 'no_candidates',
+          message: dshVersion
+            ? `本地知识库中没有检索到兼容当前 DSH 版本（${dshVersion}）的相关插件，请换个描述或重新构建知识库`
+            : '本地知识库中没有检索到相关插件，请换个描述或重新构建知识库',
+        }
       }
       const system = [
         '你是 BlazeHub 插件市场的推荐助手。你只能从用户给出的候选插件列表中挑选，绝不能编造或推荐列表之外的插件。',
         '请根据用户的需求，从候选列表中选出最合适的最多 10 个插件，按匹配度从高到低排序。',
         '只输出一个 JSON 数组，不要输出 Markdown 代码块、解释或多余文字。格式为：[{"index": 候选编号(从1开始的数字), "reason": "一句话中文推荐理由（30字以内）"}]。',
         '如果没有合适的插件，输出 []。挑选时优先考虑功能是否真正满足需求，其次参考 Stars、下载量、精选、已镜像状态。',
-      ].join('\n')
+        dshVersion ? `候选插件均已排除与当前 DSH 版本（${dshVersion}）不兼容的插件。` : '',
+      ].filter(Boolean).join('\n')
       const user = [
         `用户需求：${q}`,
         '',
@@ -832,6 +881,8 @@ export function createAI({ ctx, serverUrl, dshHome }) {
         provider: cfg.provider,
         model: cfg.model,
         candidates: picked.length,
+        filtered_incompatible: incompatible,
+        dsh_version: dshVersion,
         elapsed_ms: Date.now() - startedAt,
         message: items.length ? '' : '模型没有从候选插件中挑出合适的插件，可以换个更具体的描述再试',
       }

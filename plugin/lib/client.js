@@ -509,6 +509,7 @@ function MarketPage() {
         setAiRec({ loading: false, data: r, error: r.message || "", details: [] });
       } else {
         setAiRec({ loading: false, data: null, error: (r && r.message) || "推荐失败", details: (r && r.details) || [] });
+        if (r && r.error === "kb_outdated") refreshAI();
       }
     } catch (e) {
       setAiRec({ loading: false, data: null, error: (e && e.message) || "推荐失败", details: [] });
@@ -1115,7 +1116,9 @@ function MarketPage() {
       h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 2 } },
         h("span", { style: { fontSize: 13.5, fontWeight: 700 } }, "为你推荐 Top " + items.length),
         h("span", { style: { fontSize: 11.5, color: C.dim } },
-          "本地知识库候选 " + (data.candidates || 0) + " 个 · 模型 " + (data.model || "") + " · 耗时 " + ((data.elapsed_ms || 0) / 1000).toFixed(1) + "s"
+          "本地知识库候选 " + (data.candidates || 0) + " 个"
+          + (data.dsh_version ? "（已过滤不兼容 DSH " + data.dsh_version + " 的 " + (data.filtered_incompatible || 0) + " 个）" : "")
+          + " · 模型 " + (data.model || "") + " · 耗时 " + ((data.elapsed_ms || 0) / 1000).toFixed(1) + "s"
         )
       ),
       items.map(function (it, i) { return renderRecCard(it, i); })
@@ -1188,7 +1191,12 @@ function MarketPage() {
       kbBlock = h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
         h("div", { style: { flex: "1 1 260px", minWidth: 0 } },
           h("div", { style: { fontSize: 12.5, color: C.text, fontWeight: 600 } }, "本地知识库已就绪：" + fmtNum(kb.count) + " 个插件" + (kbSize ? " · " + kbSize : "")),
-          h("div", { style: { fontSize: 11.5, color: C.dim, marginTop: 3, lineHeight: 1.6, wordBreak: "break-all" } }, "构建于 " + built + (kb.path ? " · 目录：" + kb.path : ""))
+          h("div", { style: { fontSize: 11.5, color: C.dim, marginTop: 3, lineHeight: 1.6, wordBreak: "break-all" } }, "构建于 " + built + (kb.path ? " · 目录：" + kb.path : "")),
+          kb.compat === false
+            ? h("div", { style: { fontSize: 11.5, color: C.warn, marginTop: 3, lineHeight: 1.6 } }, "知识库为旧版，未包含版本兼容信息；推荐时会自动重建以过滤不兼容插件。")
+            : (d.dsh_version
+              ? h("div", { style: { fontSize: 11.5, color: C.ok, marginTop: 3, lineHeight: 1.6 } }, "AI 推荐会自动排除不兼容当前 DSH 版本（" + d.dsh_version + "）的插件")
+              : null)
         ),
         h("button", {
           type: "button", className: "bh-btn", disabled: !enabled || saving || building, onClick: startKbBuild,
@@ -1233,7 +1241,7 @@ function MarketPage() {
             aiRec.loading ? h("span", { className: "bh-spin", style: { borderColor: "#fff", borderTopColor: "transparent", borderWidth: 2, borderStyle: "solid" } }) : null,
             aiRec.loading ? "正在推荐…" : "✦ 推荐 Top 10"
           ),
-          h("span", { style: { fontSize: 11.5, color: C.dim } }, !kb.ready ? "请等待本地知识库构建完成" : "Ctrl/⌘ + Enter 快速发送"),
+          h("span", { style: { fontSize: 11.5, color: C.dim } }, !kb.ready ? "请等待本地知识库构建完成" : (d.dsh_version ? "已排除不兼容 DSH " + d.dsh_version + " 的插件 · Ctrl/⌘ + Enter 快速发送" : "Ctrl/⌘ + Enter 快速发送")),
           h("span", { style: { marginLeft: "auto", fontSize: 11.5, color: C.dim } }, String(aiQuery.length) + "/500")
         ),
         renderRecommendResult()

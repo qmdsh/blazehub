@@ -175,4 +175,7 @@ type ExportPlugin struct {
 	HasArtifact   bool   `json:"has_artifact,omitempty"`
 	LatestVersion string `json:"latest_version,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
+	// 兼容性元数据（供客户端本地知识库按本机 DSH 版本过滤不兼容插件）
+	DSHRange      string `json:"dsh_range,omitempty"`
+	DSHPeerRanges string `json:"dsh_peer_ranges,omitempty"`
 }
