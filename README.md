@@ -95,16 +95,22 @@ docker compose up -d --build
 
 **改配置的生效方式**：服务每 5 秒检测文件 mtime，变更即热加载；`featured`/`hidden`/`overrides` 会在下一个 15 秒调度周期内应用到数据库，无需重新同步全量也无需重启。数据源增删改后，下次调度按新配置同步。
 
-去重键 = `owner/repo`（回退 npm 包名）。多个源按 `priority` 合并，数值大的字段优先。
+去重键 = `owner/repo`（回退 npm 包名）。多个源按 `priority` 合并：同步按 priority 从低到高串行执行，高优先级源最后写入；新源缺失的字段会保留已有值，不会用空值覆盖。
 
 ## 数据源
 
-默认两个（可按需改 `sources`）：
-- `https://awesome-dsh-plugin.com/plugins.json` — 全量 catalog（约 1.5 万条）
-- `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` — format-1 索引镜像（约 8 千条）
+默认六个（可按需改 `sources`）：
+- `https://awesome-dsh-plugin.com/plugins.json` — Awesome DSH Plugin 全量 catalog（约 1.6 万条，priority 10）
+- `https://cdn.dsh.so/market/index.json` — DSH.SO 安装验证与安全审计市场，format-1（约 1.6 万条，priority 9）
+- `https://dpharness.com/market/index.json` — DSH Harness 严选插件库，format-1（约 9.7 千条，priority 8）
+- `https://dshopen.org/index.json` — Open Plugin Market 中文社区索引，format-1（约 1.7 千条，priority 7）
+- `https://dshbazaar.io/api/index.json` — DSH Bazaar 社区索引，format-1（约 1 千条，priority 6）
+- `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` — DSH Plugin Catalog format-1 镜像（约 8 千条，priority 5）
+
+合并去重后约 2.8 万个插件；仅支持 GitHub topic / npm 的条目会按各自仓库或 npm 包入库，format-1 的 `repository.url`、`metadata.category`、`keywords`、`sortKeys` 以及 `versions[].source`（npm / git commit）都会被解析。旧版解析产生的无来源 `local:` 孤儿条目会在同步后被自动清理。
 
 类型：
-- **catalog**：兼容上面两种 JSON 结构
+- **catalog**：兼容 awesome `plugins.json` 与 DSH format-1 `index.json`
 - **github**：`topic:dsh-plugin`（需 `token` 或环境变量 `GITHUB_TOKEN`）
 - **custom**：任意同结构 `index.json` URL
 

@@ -122,20 +122,34 @@ func (s *Store) UpsertPlugin(p *model.Plugin, sourceID int64) (int64, bool, erro
 
 // PluginIndex 现有插件的关键字段索引，用于批量同步避免逐条查询
 type PluginIndexEntry struct {
-	ID        int64
-	SourceIDs string
-	LocalEdit bool
-	Title     string
-	TitleEn   string
-	Desc      string
-	DescEn    string
-	Category  string
-	Featured  bool
-	Published bool
+	ID           int64
+	SourceIDs    string
+	LocalEdit    bool
+	Title        string
+	TitleEn      string
+	Desc         string
+	DescEn       string
+	Category     string
+	Featured     bool
+	Published    bool
+	Name         string
+	Owner        string
+	NPM          string
+	RepoURL      string
+	PageURL      string
+	Homepage     string
+	IconURL      string
+	InstallHint  string
+	Categories   string
+	Tags         string
+	Screenshots  string
+	Capabilities string
+	Stars        int
+	Downloads    int64
 }
 
 func (s *Store) LoadPluginIndex() (map[string]PluginIndexEntry, error) {
-	rows, err := s.db.Query(`SELECT plug_key,id,source_ids,local_edit,title,title_en,description,description_en,category,featured,published FROM plugins`)
+	rows, err := s.db.Query(`SELECT plug_key,id,source_ids,local_edit,title,title_en,description,description_en,category,featured,published,name,owner,npm,repo_url,page_url,homepage,icon_url,install_hint,categories,tags,screenshots,capabilities,stars,downloads FROM plugins`)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +159,9 @@ func (s *Store) LoadPluginIndex() (map[string]PluginIndexEntry, error) {
 		var k string
 		var e PluginIndexEntry
 		var le, feat, pub int
-		if err := rows.Scan(&k, &e.ID, &e.SourceIDs, &le, &e.Title, &e.TitleEn, &e.Desc, &e.DescEn, &e.Category, &feat, &pub); err != nil {
+		if err := rows.Scan(&k, &e.ID, &e.SourceIDs, &le, &e.Title, &e.TitleEn, &e.Desc, &e.DescEn, &e.Category, &feat, &pub,
+			&e.Name, &e.Owner, &e.NPM, &e.RepoURL, &e.PageURL, &e.Homepage, &e.IconURL, &e.InstallHint,
+			&e.Categories, &e.Tags, &e.Screenshots, &e.Capabilities, &e.Stars, &e.Downloads); err != nil {
 			return nil, err
 		}
 		e.LocalEdit = le == 1
@@ -154,6 +170,19 @@ func (s *Store) LoadPluginIndex() (map[string]PluginIndexEntry, error) {
 		out[k] = e
 	}
 	return out, rows.Err()
+}
+
+func keepIfEmpty(cur *string, old string) {
+	if strings.TrimSpace(*cur) == "" {
+		*cur = old
+	}
+}
+
+func keepJSONIfEmpty(cur *string, old string) {
+	v := strings.TrimSpace(*cur)
+	if v == "" || v == "[]" || v == "null" {
+		*cur = old
+	}
 }
 
 // BatchUpsertPlugins 在单个事务内批量写入，大幅减少 MySQL 往返
@@ -204,6 +233,30 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 			p.Title, p.TitleEn = e.Title, e.TitleEn
 			p.Description, p.DescriptionEn = e.Desc, e.DescEn
 			p.Category = e.Category
+		}
+		// 多源合并：新源缺字段时保留已有值，避免低优先级源/空字段覆盖已有信息
+		keepIfEmpty(&p.Name, e.Name)
+		keepIfEmpty(&p.Owner, e.Owner)
+		keepIfEmpty(&p.Title, e.Title)
+		keepIfEmpty(&p.TitleEn, e.TitleEn)
+		keepIfEmpty(&p.Description, e.Desc)
+		keepIfEmpty(&p.DescriptionEn, e.DescEn)
+		keepIfEmpty(&p.Category, e.Category)
+		keepJSONIfEmpty(&p.Categories, e.Categories)
+		keepJSONIfEmpty(&p.Tags, e.Tags)
+		keepIfEmpty(&p.RepoURL, e.RepoURL)
+		keepIfEmpty(&p.PageURL, e.PageURL)
+		keepIfEmpty(&p.Homepage, e.Homepage)
+		keepIfEmpty(&p.NPM, e.NPM)
+		keepIfEmpty(&p.IconURL, e.IconURL)
+		keepJSONIfEmpty(&p.Screenshots, e.Screenshots)
+		keepJSONIfEmpty(&p.Capabilities, e.Capabilities)
+		keepIfEmpty(&p.InstallHint, e.InstallHint)
+		if p.Stars < e.Stars {
+			p.Stars = e.Stars
+		}
+		if p.Downloads < e.Downloads {
+			p.Downloads = e.Downloads
 		}
 		merged := mergeIDs(e.SourceIDs, sourceID)
 		feat := boolInt(p.Featured || e.Featured)
@@ -699,6 +752,31 @@ func (s *Store) SourceTags() ([]SourceTag, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// PruneOrphanLocalPlugins 清理旧版 format-1 解析产生的 local:<hash> 孤儿插件（已无任何来源关联）
+func (s *Store) PruneOrphanLocalPlugins() (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	orphan := `SELECT p.id FROM plugins p LEFT JOIN plugin_sources ps ON ps.plugin_id = p.id WHERE ps.plugin_id IS NULL AND p.plug_key LIKE 'local:%'`
+	if _, err := tx.Exec("DELETE FROM versions WHERE plugin_id IN (" + orphan + ")"); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec("DELETE FROM favorites WHERE plugin_id IN (" + orphan + ")"); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE p FROM plugins p LEFT JOIN plugin_sources ps ON ps.plugin_id = p.id WHERE ps.plugin_id IS NULL AND p.plug_key LIKE 'local:%'")
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // PluginSources 返回某插件所属的数据源标签

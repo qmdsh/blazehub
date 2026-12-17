@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand"
+	"sort"
 	"sync"
 	"time"
 
@@ -20,7 +20,10 @@ type Engine struct {
 	store      *store.Store
 	fetchers   *source.Registry
 	mu         sync.Mutex
+	syncMu     sync.Mutex      // 全局串行同步：按 priority 从低到高，高优先级源最后写入
 	running    map[string]bool // 按数据源名称防重入
+	lastMu     sync.Mutex
+	lastSync   map[string]time.Time // 各源最近一次同步/调度时间，避免启动同步与调度器重复触发
 	artMu      sync.Mutex
 	artRunning bool
 }
@@ -28,14 +31,36 @@ type Engine struct {
 func New(holder *config.Holder, st *store.Store) *Engine {
 	return &Engine{
 		holder: holder, store: st, fetchers: source.NewRegistry(),
-		running: map[string]bool{},
+		running:  map[string]bool{},
+		lastSync: map[string]time.Time{},
 	}
 }
 
-// SyncAll 按当前配置同步所有启用的数据源
+func (e *Engine) markSync(name string) {
+	e.lastMu.Lock()
+	e.lastSync[name] = time.Now()
+	e.lastMu.Unlock()
+}
+
+func (e *Engine) lastSyncAt(name string) (time.Time, bool) {
+	e.lastMu.Lock()
+	t, ok := e.lastSync[name]
+	e.lastMu.Unlock()
+	return t, ok
+}
+
+// SyncAll 按当前配置同步所有启用的数据源：priority 从低到高串行，高优先级源最后写入
 func (e *Engine) SyncAll(ctx context.Context) error {
-	for _, s := range e.holder.Current().EnabledSources() {
-		go func(cfg config.SourceConfig) { _ = e.SyncSourceByName(ctx, cfg.Name) }(s)
+	srcs := append([]config.SourceConfig(nil), e.holder.Current().EnabledSources()...)
+	sort.SliceStable(srcs, func(i, j int) bool { return srcs[i].Priority < srcs[j].Priority })
+	// 先标记全部源，避免调度器在启动同步进行中又排一轮
+	for _, s := range srcs {
+		e.markSync(s.Name)
+	}
+	for _, s := range srcs {
+		if err := e.SyncSourceByName(ctx, s.Name); err != nil {
+			log.Printf("[sync] 数据源 %q 同步失败: %v", s.Name, err)
+		}
 	}
 	return nil
 }
@@ -61,6 +86,9 @@ func (e *Engine) SyncSourceByName(ctx context.Context, name string) error {
 	e.running[name] = true
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); delete(e.running, name); e.mu.Unlock() }()
+	// 所有数据源串行写入，避免并发同步互相覆盖字段
+	e.syncMu.Lock()
+	defer e.syncMu.Unlock()
 
 	ftype := model.SourceType(sc.Type)
 	f, err := e.fetchers.Get(ftype)
@@ -183,6 +211,11 @@ func (e *Engine) SyncSourceByName(ctx context.Context, name string) error {
 	} else {
 		log.Printf("[sync] 数据源 %q 关联 %d 个插件", sc.Name, n)
 	}
+	if pruned, err := e.store.PruneOrphanLocalPlugins(); err != nil {
+		log.Printf("[sync] 清理孤儿插件失败: %v", err)
+	} else if pruned > 0 {
+		log.Printf("[sync] 已清理无来源的旧 local 插件 %d 个", pruned)
+	}
 
 	status := "ok"
 	msg := result.ErrMsg
@@ -282,8 +315,6 @@ func (e *Engine) MirrorVersion(ctx context.Context, pluginID, versionID int64) e
 
 // StartScheduler 定时同步 + 制品镜像（均读当前配置，配置改动自动生效）
 func (e *Engine) StartScheduler(ctx context.Context) {
-	// 记录每个源的首次同步时间
-	lastSync := map[string]time.Time{}
 	lastMirror := time.Now()
 
 	go func() {
@@ -298,15 +329,22 @@ func (e *Engine) StartScheduler(ctx context.Context) {
 				// 配置变更时应用精选/隐藏/覆盖
 				_ = e.ApplyConfigFlags()
 				now := time.Now()
+				var due []config.SourceConfig
 				for _, s := range cfg.EnabledSources() {
 					interval := time.Duration(cfg.IntervalFor(s)) * time.Second
-					if t, ok := lastSync[s.Name]; ok && now.Sub(t) < interval {
+					if t, ok := e.lastSyncAt(s.Name); ok && now.Sub(t) < interval {
 						continue
 					}
-					lastSync[s.Name] = now
-					go func(name string) { _ = e.SyncSourceByName(context.Background(), name) }(s.Name)
-					// 轻微错开，避免多源同时打满带宽
-					time.Sleep(time.Duration(rand.Intn(200)) * time.Millisecond)
+					e.markSync(s.Name)
+					due = append(due, s)
+				}
+				if len(due) > 0 {
+					sort.SliceStable(due, func(i, j int) bool { return due[i].Priority < due[j].Priority })
+					go func(list []config.SourceConfig) {
+						for _, s := range list {
+							_ = e.SyncSourceByName(context.Background(), s.Name)
+						}
+					}(due)
 				}
 				mirrorInterval := time.Duration(cfg.Sync.MirrorIntervalS) * time.Second
 				if now.Sub(lastMirror) >= mirrorInterval {

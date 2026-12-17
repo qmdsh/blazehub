@@ -12,6 +12,31 @@ import (
 	"blazehub/internal/model"
 )
 
+// categoryAliases 把各 format-1 索引里的分类 id 归一到站点既有分类体系
+var categoryAliases = map[string]string{
+	"skin": "theme", "appearance": "theme",
+	"web":    "browser",
+	"office": "docs", "files": "tools", "tool": "tools", "search": "tools", "finance": "tools", "creator": "tools",
+	"knowledge": "memory",
+	"connect":   "integration", "integrations": "integration", "platform": "integration",
+	"ai": "agi", "agent": "agi", "agents": "agi",
+	"runtime": "dev", "development": "dev", "client": "dev",
+	"interface": "ui", "desktop": "ui",
+	"chat": "session",
+	"life": "fun", "ads": "fun",
+	"providers": "model",
+	"skills":    "skill",
+	"other":     "",
+}
+
+func canonicalCategory(raw string) string {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	if mapped, ok := categoryAliases[c]; ok {
+		return mapped
+	}
+	return c
+}
+
 // CatalogFetcher 解析 awesome-dsh-plugin plugins.json 与 DSH format-1 index.json
 type CatalogFetcher struct{}
 
@@ -101,7 +126,16 @@ func (f *CatalogFetcher) Fetch(ctx context.Context, src *model.Source, client *h
 func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) NormalizedPlugin {
 	name := safeGetString(m, "name", "id", "plugin")
 	owner := safeGetString(m, "owner", "author")
-	repoURL := safeGetString(m, "url", "repo", "repository", "repo_url")
+	repoURL := safeGetString(m, "url", "repo", "repo_url")
+	if repoURL == "" {
+		// format-1 的 repository 是对象：{ "url": "...", "directory": "..." }
+		switch r := m["repository"].(type) {
+		case string:
+			repoURL = r
+		case map[string]any:
+			repoURL = safeGetString(r, "url", "html_url")
+		}
+	}
 	npm := safeGetString(m, "npm", "package")
 	// 有些条目 npm 是对象
 	if np, ok := m["npm"].(map[string]any); ok {
@@ -119,14 +153,85 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 
 	titleMap := parseLocalized(m["title"])
 	if len(titleMap) == 0 {
-		titleMap = fallbackTitle
+		if fallbackTitle != nil && name == "" {
+			titleMap = fallbackTitle
+		}
 	}
 	titleZh, titleEn := pickLocalized(titleMap, name, name)
 
+	meta, _ := m["metadata"].(map[string]any)
 	category := safeGetString(m, "category")
+	if category == "" && meta != nil {
+		category = safeGetString(meta, "category")
+	}
 	if category == "" {
 		if cats := toStringSlice(m["categories"]); len(cats) > 0 {
 			category = cats[0]
+		}
+	}
+	category = canonicalCategory(category)
+
+	tags := toStringSlice(m["tags"])
+	if meta != nil {
+		if kw := toStringSlice(meta["keywords"]); len(kw) > 0 {
+			tags = append(tags, kw...)
+		}
+	}
+
+	// format-1 版本数组：取第一条（约定按 SemVer 降序），同时提取 npm / commit 与发布时间
+	var repoRef, npmCandidate string
+	var releasedFromVersion *time.Time
+	if vs, ok := m["versions"].([]any); ok {
+		for _, raw := range vs {
+			vm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			v := safeGetString(vm, "version")
+			if v == "" {
+				continue
+			}
+			if version == "" {
+				version = v
+			}
+			if releasedFromVersion == nil {
+				if ts, ok := vm["publishTimestamp"].(float64); ok && ts > 0 {
+					t := time.Unix(int64(ts), 0)
+					releasedFromVersion = &t
+				}
+			}
+			if sm, ok := vm["source"].(map[string]any); ok {
+				switch strings.ToLower(safeGetString(sm, "type")) {
+				case "npm":
+					if npmCandidate == "" && npm == "" {
+						npmCandidate = name
+					}
+				case "git":
+					if repoRef == "" {
+						repoRef = safeGetString(sm, "commit", "ref")
+					}
+					if repoURL == "" {
+						repoURL = safeGetString(sm, "url")
+					}
+				}
+			}
+			break
+		}
+	}
+	if npm == "" && npmCandidate != "" {
+		npm = npmCandidate
+	}
+
+	stars := safeGetInt(m, "stars", "stargazers_count")
+	downloads := int64(safeGetInt(m, "downloads"))
+	if meta != nil {
+		if sk, ok := meta["sortKeys"].(map[string]any); ok {
+			if stars == 0 {
+				stars = safeGetInt(sk, "stars", "github-stars")
+			}
+			if downloads == 0 {
+				downloads = int64(safeGetInt(sk, "downloads", "downloads-week", "downloadsWeek", "weekly-downloads"))
+			}
 		}
 	}
 
@@ -143,7 +248,9 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 			}
 		}
 	}
-
+	if released == nil && releasedFromVersion != nil {
+		released = releasedFromVersion
+	}
 	return NormalizedPlugin{
 		Key:  normalizeKey(repoURL, npm, name, owner),
 		Name: name, Owner: owner,
@@ -151,15 +258,15 @@ func parseCatalogItem(m map[string]any, fallbackTitle map[string]string) Normali
 		Description: descZh, DescriptionEn: descEn,
 		Category:   category,
 		Categories: toStringSlice(m["categories"]),
-		Tags:       toStringSlice(m["tags"]),
+		Tags:       tags,
 		RepoURL:    repoURL, PageURL: pageURL, Homepage: homepage,
-		NPM: npm, Version: version, RepoRef: "",
+		NPM: npm, Version: version, RepoRef: repoRef,
 		IconURL:      safeGetString(m, "icon", "icon_url", "logo"),
 		Screenshots:  toStringSlice(m["screenshots"]),
 		Capabilities: toStringSlice(m["capabilities"]),
 		InstallHint:  safeGetString(m, "install", "install_hint"),
-		Stars:        safeGetInt(m, "stars", "stargazers_count"),
-		Downloads:    int64(safeGetInt(m, "downloads")),
+		Stars:        stars,
+		Downloads:    downloads,
 		ReleasedAt:   released,
 		IsPre:        strings.Contains(strings.ToLower(version), "beta") || strings.Contains(strings.ToLower(version), "rc") || strings.Contains(strings.ToLower(version), "alpha"),
 	}
