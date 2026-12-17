@@ -910,7 +910,7 @@ func (s *Store) VersionByID(id int64) (*model.Version, error) {
 // ArtifactsPending 返回尚需镜像制品的版本
 func (s *Store) ArtifactsPending(limit int) ([]model.Version, error) {
 	rows, err := s.db.Query(`SELECT v.id,v.plugin_id,v.ver,v.repo_ref,v.npm,v.install_spec,v.source_url,p.repo_url,p.npm
-		FROM versions v JOIN plugins p ON p.id=v.plugin_id WHERE v.artifact_ok=0 AND (v.npm<>'' OR p.repo_url<>'') ORDER BY v.id LIMIT ?`, limit)
+		FROM versions v JOIN plugins p ON p.id=v.plugin_id WHERE v.artifact_ok=0 AND (v.npm<>'' OR p.repo_url<>'') ORDER BY v.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
