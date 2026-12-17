@@ -49,8 +49,10 @@ func Mirror(ctx context.Context, client *http.Client, dataDir, key string, v *mo
 	if npmName != "" {
 		body, filename, resolvedVer, err = fetchNPMPackage(ctx, client, npmName, v.Version)
 		if err != nil {
-			// npm 失败则回退 GitHub
+			// npm 失败则回退 GitHub；恢复原版本号，避免错误返回值覆盖成空串
 			body = nil
+			filename = ""
+			resolvedVer = v.Version
 		}
 	}
 	if body == nil {
@@ -66,6 +68,7 @@ func Mirror(ctx context.Context, client *http.Client, dataDir, key string, v *mo
 		if err != nil {
 			return nil, err
 		}
+		resolvedVer = v.Version
 		repoRef = ref
 	}
 	defer body.Close()

@@ -77,6 +77,14 @@
       "enabled": true,
       "priority": 5,
       "interval_s": 21600
+    },
+    {
+      "name": "站长自研插件（GitHub 组织）",
+      "type": "github_org",
+      "url": "https://github.com/qmdsh",
+      "enabled": true,
+      "priority": 20,
+      "interval_s": 21600
     }
   ],
   "featured": [],

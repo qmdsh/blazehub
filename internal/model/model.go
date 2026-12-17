@@ -6,9 +6,10 @@ import "time"
 type SourceType string
 
 const (
-	SourceCatalog SourceType = "catalog" // awesome-dsh-plugin plugins.json / format-1 index.json
-	SourceGitHub  SourceType = "github"  // GitHub topic:dsh-plugin 搜索
-	SourceCustom  SourceType = "custom"  // 用户自定义 index.json (format-1)
+	SourceCatalog   SourceType = "catalog"    // awesome-dsh-plugin plugins.json / format-1 index.json
+	SourceGitHub    SourceType = "github"     // GitHub topic:dsh-plugin 搜索
+	SourceGitHubOrg SourceType = "github_org" // GitHub 组织/用户自研插件：列出仓库并读取各仓库 package.json
+	SourceCustom    SourceType = "custom"     // 用户自定义 index.json (format-1)
 )
 
 // Source 一个可同步的数据源

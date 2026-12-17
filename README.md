@@ -136,15 +136,16 @@ go build -o blazehub-server ./cmd/server
 | `BLAZEHUB_MYSQL_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_DATABASE` | MySQL 连接 |
 | `BLAZEHUB_COMPAT_ENRICH=0` | 关闭后台兼容元数据补全任务 |
 | `BLAZEHUB_NPM_REGISTRY` | 指定抓取 npm 清单使用的 registry（默认 `https://registry.npmjs.org`） |
-| `GITHUB_TOKEN` | GitHub API 令牌（`type:"github"` 数据源或提交插件时提高配额） |
+| `GITHUB_TOKEN` | GitHub API 令牌（`github` / `github_org` 数据源或提交插件时提高配额） |
 | `BLAZEHUB_DSH_VERSION` / `DSH_VERSION` | 仅客户端插件：覆盖探测到的本机 DSH 版本 |
 
 ## 数据源与合并规则
 
-默认六个数据源（可按需修改 `sources`）：
+默认七个数据源（可按需修改 `sources`）：
 
 | 数据源 | 地址 | 类型 | 线上约收录 |
 |---|---|---|---|
+| 站长自研插件（GitHub 组织） | `https://github.com/qmdsh` | github_org | 本组织自研插件，priority 20 |
 | Awesome DSH Plugin（全量 catalog） | `https://awesome-dsh-plugin.com/plugins.json` | catalog（awesome 格式） | 1.5 万，priority 10 |
 | DSH.SO 安全审计市场 | `https://cdn.dsh.so/market/index.json` | catalog（format-1） | 1.7 万，priority 9 |
 | DSH Harness 严选插件库 | `https://dpharness.com/market/index.json` | catalog（format-1） | 9.7 千，priority 8 |
@@ -162,6 +163,7 @@ go build -o blazehub-server ./cmd/server
 
 - **catalog**：兼容 awesome `plugins.json` 与 DSH format-1 `index.json`
 - **github**：`topic:dsh-plugin`（需 `token` 或环境变量 `GITHUB_TOKEN`）
+- **github_org**：站长自研插件源（推荐 priority 设最高，如 20）。`url` 填 GitHub 组织或用户地址（如 `https://github.com/qmdsh`）；定时同步时列出组织公开仓库（自动跳过 fork / 私有 / 禁用仓库），并发读取各仓库 HEAD 的 `package.json`，仅收录 DSH 插件（含 `dsh` 字段、dsh 相关 `peerDependencies`，或 topics / keywords 含 `dsh-plugin`），普通仓库（如市场站点自身）自动跳过。插件的名称、描述、版本、keywords、图标、`engines.dsh` / dsh peers 直接取自 `package.json`，`compat_source=github`；`token` 可选（公开仓库无需，填了可提高 GitHub API 配额）
 - **custom**：任意同结构 `index.json` URL
 
 新增数据源配置后，同步完成即自动出现在「数据源」栏；删除源配置后其关联随下次同步清除。

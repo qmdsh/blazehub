@@ -139,10 +139,16 @@ func (e *Engine) SyncSourceByName(ctx context.Context, name string) error {
 			Capabilities: store.JSONArray(item.Capabilities),
 			InstallHint:  item.InstallHint,
 			Stars:        item.Stars, Downloads: item.Downloads,
-			DSHRange:  item.DSHRange,
-			Published: !cfg.IsHidden(item.Key),
-			Featured:  cfg.IsFeatured(item.Key),
-			SyncedAt:  syncedAt,
+			DSHRange:      item.DSHRange,
+			DSHPeerRanges: store.JSONArray(item.DSHPeerRanges),
+			CompatVer:     item.CompatVer,
+			CompatSrc:     item.CompatSrc,
+			Published:     !cfg.IsHidden(item.Key),
+			Featured:      cfg.IsFeatured(item.Key),
+			SyncedAt:      syncedAt,
+		}
+		if p.CompatSrc != "" {
+			p.CompatAt = syncedAt.UTC().Format(time.RFC3339)
 		}
 		// 配置文件中的人工覆盖（最高优先级）
 		if ov, ok := cfg.OverrideFor(item.Key); ok {

@@ -46,7 +46,7 @@ type SiteConfig struct {
 
 type SourceConfig struct {
 	Name      string `json:"name"`
-	Type      string `json:"type"` // catalog / github / custom
+	Type      string `json:"type"` // catalog / github / github_org / custom
 	URL       string `json:"url"`
 	Enabled   bool   `json:"enabled"`
 	Priority  int    `json:"priority"`   // 越大越优先

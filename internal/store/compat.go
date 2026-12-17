@@ -88,8 +88,8 @@ func (s *Store) UpdatePluginCompat(id int64, dshRange string, peerRanges []strin
 	}
 	if dshRange == "" && !peerNonEmpty(peerJSON) {
 		// 清单元数据无要求：仅记录检查时间与版本信息，保留已有要求
-		_, err := s.db.Exec(`UPDATE plugins SET compat_ver=?,compat_at=?,compat_src=IF(compat_src='',?,compat_src) WHERE id=?`,
-			strings.TrimSpace(compatVer), nowStr(), src, id)
+		_, err := s.db.Exec(`UPDATE plugins SET compat_ver=IF(?<>'',?,compat_ver),compat_at=?,compat_src=IF(compat_src='' AND ?<>'',?,compat_src) WHERE id=?`,
+			strings.TrimSpace(compatVer), strings.TrimSpace(compatVer), nowStr(), src, src, id)
 		if err != nil {
 			return err
 		}

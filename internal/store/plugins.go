@@ -296,9 +296,15 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 			peerJSON = "[]"
 		}
 		if e.CompatSrc == "npm" || e.CompatSrc == "github" {
-			p.DSHRange, p.DSHPeerRanges = e.DSHRange, e.DSHPeerRanges
-			p.CompatVer, p.CompatSrc, p.CompatAt = e.CompatVer, e.CompatSrc, e.CompatAt
-			peerJSON = e.DSHPeerRanges
+			if p.CompatSrc != e.CompatSrc {
+				// 其他源的同步结果不覆盖已抓取的权威兼容信息
+				p.DSHRange, p.DSHPeerRanges = e.DSHRange, e.DSHPeerRanges
+				p.CompatVer, p.CompatSrc, p.CompatAt = e.CompatVer, e.CompatSrc, e.CompatAt
+				peerJSON = e.DSHPeerRanges
+			}
+			// 同一权威来源（如 GitHub 组织源每次同步直接读最新 package.json）允许用本次结果更新
+		} else if p.CompatSrc == "npm" || p.CompatSrc == "github" {
+			// 本批来自权威清单源（npm / github），以本次结果为准，不被其他源旧值覆盖
 		} else {
 			keepIfEmpty(&p.DSHRange, e.DSHRange)
 			if !peerNonEmpty(peerJSON) {
@@ -308,12 +314,10 @@ func (s *Store) BatchUpsertPlugins(items []*model.Plugin, sourceID int64, index 
 				peerJSON = "[]"
 			}
 			p.CompatVer, p.CompatAt = e.CompatVer, e.CompatAt
-			if p.CompatSrc != "npm" && p.CompatSrc != "github" {
-				if strings.TrimSpace(p.DSHRange) != "" || peerNonEmpty(peerJSON) {
-					p.CompatSrc = "catalog"
-				} else {
-					p.CompatSrc = e.CompatSrc
-				}
+			if strings.TrimSpace(p.DSHRange) != "" || peerNonEmpty(peerJSON) {
+				p.CompatSrc = "catalog"
+			} else {
+				p.CompatSrc = e.CompatSrc
 			}
 		}
 		_, err = upd.Exec(p.Name, p.Owner, p.Title, p.TitleEn, p.Description, p.DescriptionEn, p.Category,

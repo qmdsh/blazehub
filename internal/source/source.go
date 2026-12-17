@@ -41,6 +41,8 @@ type NormalizedPlugin struct {
 	IsPre         bool
 	DSHRange      string   // engines.dsh
 	DSHPeerRanges []string // dsh 相关 peerDependencies 范围（去重）
+	CompatVer     string   // 兼容信息对应的插件版本（自研组织源：直接来自仓库 package.json）
+	CompatSrc     string   // 兼容信息来源（github / npm / catalog）；空表示由同步逻辑按 DSHRange 推断
 }
 
 type FetchResult struct {
@@ -160,6 +162,7 @@ func NewRegistry() *Registry {
 	r := &Registry{fetchers: map[model.SourceType]Fetcher{}}
 	r.Register(model.SourceCatalog, &CatalogFetcher{})
 	r.Register(model.SourceGitHub, &GitHubFetcher{})
+	r.Register(model.SourceGitHubOrg, &GitHubOrgFetcher{})
 	r.Register(model.SourceCustom, &CustomFetcher{})
 	return r
 }
