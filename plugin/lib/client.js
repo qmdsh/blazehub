@@ -159,6 +159,8 @@ var CSS = [
   ".bh-cap{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:6px;border:1px solid " + C.border + ";background:" + C.bg + ";color:" + C.sub + ";font-family:" + MONO + "}",
   ".bh-vrow{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12.5px;flex-wrap:wrap}",
   ".bh-vrow + .bh-vrow{border-top:1px dashed " + C.border + "}",
+  ".bh-vtoggle{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;padding:8px 0 2px;margin-top:2px;border:none;border-top:1px dashed " + C.border + ";background:transparent;color:" + C.brand + ";font-size:12px;font-weight:600;cursor:pointer;font-family:inherit}",
+  ".bh-vtoggle:hover{text-decoration:underline}",
   ".bh-mfoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 24px;border-top:1px solid " + C.border + ";flex:none}",
   ".bh-mbtn{border:none;border-radius:10px;padding:9px 16px;font-size:13px;font-weight:650;line-height:1.2;cursor:pointer;background:" + C.brand + ";color:#fff;transition:filter .15s,background .15s;white-space:nowrap;font-family:inherit}",
   ".bh-mbtn:hover{filter:brightness(1.08)}",
@@ -254,6 +256,8 @@ function MarketPage() {
   var installedVers = installedVerState[0], setInstalledVers = installedVerState[1];
   var modalState = useState(null);
   var modal = modalState[0], setModal = modalState[1];
+  var verExpandState = useState(false);
+  var verExpanded = verExpandState[0], setVerExpanded = verExpandState[1];
   var shotState = useState(null);
   var shotView = shotState[0], setShotView = shotState[1];
   var installState = useState(null);
@@ -679,6 +683,7 @@ function MarketPage() {
     var seq = ++modalSeq.current;
     setShotView(null);
     setInstallInfo(null);
+    setVerExpanded(false);
     refreshInstalled();
     setModal({ key: key, loading: true, error: "", data: null });
     api("/detail?key=" + encodeURIComponent(key)).then(function (d) {
@@ -1390,19 +1395,39 @@ function MarketPage() {
           h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } }, caps.map(function (c, i) { return h("span", { key: i, className: "bh-cap" }, c); }))
         ));
       }
+      var VER_FOLD = 3;
+      var localVerIdx = -1;
+      if (localVersion) {
+        for (var lv = 0; lv < versions.length; lv++) {
+          if (versions[lv] && String(versions[lv].version) === localVersion) { localVerIdx = lv; break; }
+        }
+      }
+      var shownVerItems = [];
+      for (var vi = 0; vi < versions.length; vi++) {
+        if (verExpanded || vi < VER_FOLD || vi === localVerIdx) shownVerItems.push({ v: versions[vi], i: vi });
+      }
+      var hiddenVerCount = versions.length - shownVerItems.length;
+      var renderVerRow = function (item) {
+        var v = item.v || {};
+        return h("div", { key: v.id || item.i, className: "bh-vrow" },
+          h("span", { style: { fontFamily: MONO, fontWeight: 600 } }, "v" + v.version),
+          v.is_pre ? h("span", { style: { fontSize: 11, color: C.warn } }, "预发布") : null,
+          v.released_at ? h("span", { style: { color: C.dim, fontSize: 12 } }, String(v.released_at).slice(0, 10)) : null,
+          v.size > 0 ? h("span", { style: { color: C.dim, fontSize: 11.5 } }, fmtSize(v.size)) : null,
+          h("span", { style: { flex: 1 } }),
+          (localVersion && String(v.version) === localVersion) ? h(Badge, { bg: "rgba(77,107,254,.13)", color: C.brand }, "本地已装") : null,
+          v.artifact_ok ? h(Badge, { bg: "rgba(43,182,115,.14)", color: C.ok }, "已镜像") : h(Badge, null, "待镜像")
+        );
+      };
       body.push(h("div", { key: "vers", className: "bh-msec" },
-        h("div", { className: "bh-mh" }, "版本与本地制品"),
-        h("div", null, versions.length > 0 ? versions.slice(0, 8).map(function (v, i) {
-          return h("div", { key: v.id || i, className: "bh-vrow" },
-            h("span", { style: { fontFamily: MONO, fontWeight: 600 } }, "v" + v.version),
-            v.is_pre ? h("span", { style: { fontSize: 11, color: C.warn } }, "预发布") : null,
-            v.released_at ? h("span", { style: { color: C.dim, fontSize: 12 } }, String(v.released_at).slice(0, 10)) : null,
-            v.size > 0 ? h("span", { style: { color: C.dim, fontSize: 11.5 } }, fmtSize(v.size)) : null,
-            h("span", { style: { flex: 1 } }),
-            (localVersion && String(v.version) === localVersion) ? h(Badge, { bg: "rgba(77,107,254,.13)", color: C.brand }, "本地已装") : null,
-            v.artifact_ok ? h(Badge, { bg: "rgba(43,182,115,.14)", color: C.ok }, "已镜像") : h(Badge, null, "待镜像")
-          );
-        }) : h("div", { style: { fontSize: 12.5, color: C.dim } }, "暂无版本信息"))
+        h("div", { className: "bh-mh" }, "版本与本地制品" + (versions.length > 0 ? "（" + versions.length + "）" : "")),
+        h("div", null, versions.length > 0 ? shownVerItems.map(renderVerRow) : h("div", { style: { fontSize: 12.5, color: C.dim } }, "暂无版本信息")),
+        (hiddenVerCount > 0 || (verExpanded && versions.length > VER_FOLD))
+          ? h("button", {
+              type: "button", className: "bh-vtoggle",
+              onClick: function () { setVerExpanded(!verExpanded); }
+            }, verExpanded ? "收起版本列表 ▴" : "展开其余 " + hiddenVerCount + " 个版本 ▾")
+          : null
       ));
       if (sources.length > 0) {
         body.push(h("div", { key: "src", className: "bh-msec" },
