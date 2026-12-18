@@ -59,6 +59,23 @@ function basePkgName(spec) {
   var at2 = s.indexOf("@");
   return at2 >= 0 ? s.slice(0, at2) : s;
 }
+function cmpVersion(a, b) {
+  function parse(v) {
+    var parts = String(v || "").replace(/^v/i, "").split("-")[0].split(".").map(function (n) { return parseInt(n, 10) || 0; });
+    return parts;
+  }
+  var pa = parse(a), pb = parse(b);
+  var n = Math.max(pa.length, pb.length);
+  for (var i = 0; i < n; i++) {
+    var d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  var sa = String(a || ""), sb = String(b || "");
+  var ra = sa.indexOf("-") >= 0, rb = sb.indexOf("-") >= 0;
+  if (ra !== rb) return ra ? -1 : 1;
+  if (sa === sb) return 0;
+  return sa > sb ? 1 : -1;
+}
 function pluginPackageNames(p) {
   var arr = [];
   if (p.npm) arr.push(basePkgName(p.npm));
@@ -233,6 +250,8 @@ function MarketPage() {
   var toastMsg = toastState[0], setToastMsg = toastState[1];
   var installedState = useState(function () { return {}; });
   var installed = installedState[0], setInstalled = installedState[1];
+  var installedVerState = useState(function () { return {}; });
+  var installedVers = installedVerState[0], setInstalledVers = installedVerState[1];
   var modalState = useState(null);
   var modal = modalState[0], setModal = modalState[1];
   var shotState = useState(null);
@@ -333,6 +352,7 @@ function MarketPage() {
       var map = {};
       (d.installed || []).forEach(function (n) { map[n] = true; });
       setInstalled(map);
+      setInstalledVers(Object.assign({}, (d && d.versions) || {}));
     } catch (e) {}
   }
   async function refreshSelf() {
@@ -659,6 +679,7 @@ function MarketPage() {
     var seq = ++modalSeq.current;
     setShotView(null);
     setInstallInfo(null);
+    refreshInstalled();
     setModal({ key: key, loading: true, error: "", data: null });
     api("/detail?key=" + encodeURIComponent(key)).then(function (d) {
       if (seq !== modalSeq.current) return;
@@ -684,7 +705,7 @@ function MarketPage() {
     try {
       var res = await api("/install", { method: "POST", body: JSON.stringify({ key: p.key || modal.key }) });
       if (res && res.ok) {
-        setInstallInfo({ busy: false, ok: true, message: res.message || "安装成功", mode: res.mode, application: res.application, version: res.version });
+        setInstallInfo({ busy: false, ok: true, message: res.message || "安装成功", mode: res.mode, application: res.application, version: res.version, upgraded: !!res.upgraded, from: res.from, to: res.to });
         if (res.bundle) {
           setInstalled(function (prev) { var next = Object.assign({}, prev); next[res.bundle] = true; return next; });
         }
@@ -724,6 +745,11 @@ function MarketPage() {
     var names = pluginPackageNames(p || {});
     for (var i = 0; i < names.length; i++) if (installed[names[i]]) return true;
     return false;
+  }
+  function installedVersionOf(p) {
+    var names = pluginPackageNames(p || {});
+    for (var i = 0; i < names.length; i++) if (installedVers[names[i]]) return String(installedVers[names[i]]);
+    return "";
   }
 
   var bound = status.bound;
@@ -1297,10 +1323,12 @@ function MarketPage() {
     var incompatible = !!(compatBlock && compatBlock.known && compatBlock.compatible === false);
     var hasArtifact = versions.some(function (v) { return v && v.artifact_ok; });
     var latestVersion = (versions[0] && versions[0].version) || "";
+    var localVersion = installedVersionOf(p);
+    var hasUpdate = !!(inst && localVersion && latestVersion && cmpVersion(latestVersion, localVersion) > 0);
     var sourceSpec = sourceInstallSpecClient(p);
     var canInstall = hasArtifact || !!sourceSpec;
     var busy = !!(installInfo && installInfo.busy);
-    var done = inst || !!(installInfo && installInfo.ok);
+    var done = !!(installInfo && installInfo.ok) || (inst && !hasUpdate);
     var metaPills = [];
     if (data && !loadingModal && !modal.error) {
       if (p.stars != null) metaPills.push(h("span", { key: "st", className: "bh-pill", style: { background: "rgba(232,163,61,.15)", color: C.warn } }, "★ " + fmtNum(p.stars) + " Stars"));
@@ -1308,7 +1336,8 @@ function MarketPage() {
       if (p.category) metaPills.push(h("span", { key: "cat", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, catName(p.category)));
       if (latestVersion) metaPills.push(h("span", { key: "ver", className: "bh-pill", style: { fontFamily: MONO } }, "v" + latestVersion));
       metaPills.push(h("span", { key: "art", className: "bh-pill", style: hasArtifact ? { background: "rgba(43,182,115,.14)", color: C.ok } : null }, hasArtifact ? "本地已镜像" : "待镜像"));
-      if (inst) metaPills.push(h("span", { key: "inst", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, "已安装"));
+      if (inst) metaPills.push(h("span", { key: "inst", className: "bh-pill", style: { background: "rgba(77,107,254,.13)", color: C.brand } }, "已安装" + (localVersion ? " v" + localVersion : "")));
+      if (hasUpdate) metaPills.push(h("span", { key: "upd", className: "bh-pill", style: { background: "rgba(232,163,61,.16)", color: C.warn, fontWeight: 600 } }, "可更新至 v" + latestVersion));
       if (compatBlock && compatBlock.known) {
         metaPills.push(h("span", {
           key: "compat", className: "bh-pill",
@@ -1370,6 +1399,7 @@ function MarketPage() {
             v.released_at ? h("span", { style: { color: C.dim, fontSize: 12 } }, String(v.released_at).slice(0, 10)) : null,
             v.size > 0 ? h("span", { style: { color: C.dim, fontSize: 11.5 } }, fmtSize(v.size)) : null,
             h("span", { style: { flex: 1 } }),
+            (localVersion && String(v.version) === localVersion) ? h(Badge, { bg: "rgba(77,107,254,.13)", color: C.brand }, "本地已装") : null,
             v.artifact_ok ? h(Badge, { bg: "rgba(43,182,115,.14)", color: C.ok }, "已镜像") : h(Badge, null, "待镜像")
           );
         }) : h("div", { style: { fontSize: 12.5, color: C.dim } }, "暂无版本信息"))
@@ -1391,6 +1421,7 @@ function MarketPage() {
         if (!busy) {
           if (installInfo.ok) {
             subText = installInfo.mode === "artifact" ? "来源：BlazeHub 本地镜像" : "来源：源站安装（本地镜像待补齐）";
+            if (installInfo.upgraded && installInfo.from) subText += " · 原版本 v" + installInfo.from;
             if (installInfo.application === "restart-required") subText += " · 重启 DSH 后生效";
           } else if (installInfo.diagnostic && !detailLines.length) {
             subText = String(installInfo.diagnostic).slice(0, 300);
@@ -1417,6 +1448,8 @@ function MarketPage() {
     var modeNote = "";
     if (data && !loadingModal && !modal.error) {
       if (incompatible) modeNote = "当前 DSH 版本 " + compatBlock.dsh + " 不满足该插件要求，安装会被拒绝";
+      else if (hasUpdate) modeNote = "本地已安装 v" + localVersion + "，将移除旧版本后使用 BlazeHub 本地镜像更新到 v" + latestVersion;
+      else if (done && inst) modeNote = "本地已是最新版本" + (localVersion ? " v" + localVersion : "");
       else if (hasArtifact) modeNote = "将使用 BlazeHub 本地镜像安装" + (latestVersion ? "（v" + latestVersion + "）" : "");
       else if (sourceSpec) modeNote = "本地镜像待补齐，将回退到源站安装";
       else modeNote = "暂无可用安装来源";
@@ -1458,9 +1491,14 @@ function MarketPage() {
             ? h("button", {
                 type: "button",
                 className: "bh-mbtn" + (done || incompatible ? " done" : ""),
+                style: hasUpdate && !busy && !done && !incompatible ? { background: C.warn, color: "#1a1205" } : null,
                 disabled: busy || done || !canInstall || incompatible,
                 onClick: startInstall
-              }, busy ? "正在安装…" : done ? "已安装" : incompatible ? "与当前 DSH 版本不兼容" : "一键安装到本地")
+              }, busy ? (hasUpdate ? "正在更新…" : "正在安装…")
+                 : done ? (installInfo && installInfo.upgraded ? "已更新到 v" + (installInfo.to || installInfo.version || latestVersion) : "已安装")
+                 : incompatible ? "与当前 DSH 版本不兼容"
+                 : hasUpdate ? "更新到 v" + latestVersion
+                 : "一键安装到本地")
             : null
         )
       )

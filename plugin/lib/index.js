@@ -442,18 +442,59 @@ export function apply(ctx, config = {}) {
     try { pm = typeof ctx.get === 'function' ? ctx.get('pluginManager') : null } catch {}
     let dir = (pc && (pc.dir || (pc.profile && pc.profile.dir))) || (pm && pm.profile && pm.profile.dir) || ''
     let installed = []
+    const versions = {}
     if (dir) {
       try {
         const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'))
         installed = Object.keys((pkg && pkg.dependencies) || {})
+        for (const n of installed) {
+          const spec = String(pkg.dependencies[n] || '')
+          let ver = ''
+          try {
+            const raw = await fs.readFile(path.join(dir, 'node_modules', n, 'package.json'), 'utf8')
+            ver = String(JSON.parse(raw).version || '')
+          } catch {}
+          if (!ver) {
+            const m = /^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?)$/.exec(spec.trim())
+            if (m) ver = m[1]
+          }
+          if (ver) versions[n] = ver
+        }
       } catch {}
     }
     return {
       dir,
       name: (dir && path.basename(dir)) || '',
       installed,
+      versions,
       hasManager: !!(pm && typeof pm.installBundle === 'function'),
     }
+  }
+
+  function pluginPackageNames(p) {
+    const arr = []
+    const base = (s) => {
+      let x = String(s || '').trim()
+      if (/^@/.test(x)) {
+        const slash = x.indexOf('/')
+        if (slash < 0) return ''
+        const rest = x.slice(slash + 1)
+        const at = rest.indexOf('@')
+        return '@' + x.slice(1, slash) + '/' + (at >= 0 ? rest.slice(0, at) : rest)
+      }
+      const at2 = x.indexOf('@')
+      return at2 > 0 ? x.slice(0, at2) : x
+    }
+    if (p && p.npm) arr.push(base(p.npm))
+    const hint = String((p && p.install_hint) || '')
+    const m = /(?:^|\s)add\s+(.+)$/.exec(hint)
+    if (m) arr.push(base(m[1].trim().split(/\s+/)[0]))
+    if (p && p.name) arr.push(String(p.name))
+    const key = String((p && p.key) || '')
+    if (key) arr.push(base(key.split('/').pop()))
+    const out = []
+    for (const n of arr) if (n && out.indexOf(n) < 0) out.push(n)
+    return out
   }
 
   // 从插件记录的安装提示中提取可用于 `pnpm add` 的 spec
@@ -558,6 +599,7 @@ export function apply(ctx, config = {}) {
   function summarizeInstall(result, extra) {
     const app = (result && result.application) || ''
     const code = result && result.error && result.error.code
+    const upgraded = !!(extra && extra.upgraded)
     const base = {
       application: app,
       bundle: (result && result.bundle) || '',
@@ -565,11 +607,16 @@ export function apply(ctx, config = {}) {
       mode: extra.mode,
       spec: extra.mode === 'source' ? extra.spec : '',
     }
+    if (upgraded) {
+      base.upgraded = true
+      base.from = extra.from || ''
+      base.to = base.version || extra.version || ''
+    }
     if (app === 'applied' || app === 'overridden') {
-      return { ...base, ok: true, message: '安装成功，已启用' }
+      return { ...base, ok: true, message: upgraded ? '已从 v' + (extra.from || '?') + ' 更新到 v' + (base.to || '?') + '，已启用' : '安装成功，已启用' }
     }
     if (app === 'restart-required') {
-      return { ...base, ok: true, message: '安装成功，重启 DSH 后生效' }
+      return { ...base, ok: true, message: upgraded ? '已从 v' + (extra.from || '?') + ' 更新到 v' + (base.to || '?') + '，重启 DSH 后生效' : '安装成功，重启 DSH 后生效' }
     }
     if (app === 'cancelled') {
       return { ...base, ok: false, error: 'cancelled', message: '安装已取消' }
@@ -637,10 +684,64 @@ export function apply(ctx, config = {}) {
         message: '当前 DSH 运行环境未提供插件管理服务，请到「设置 → 插件 → 添加插件」手动安装',
       }
     }
+    // 若本地已安装同名插件，且待安装版本高于本地版本，则先移除旧版本再安装新版本（更新）
+    const info = await profileInfo()
+    const names = pluginPackageNames(p)
+    let installedName = ''
+    let installedVersion = ''
+    for (const n of names) {
+      if (info.installed.indexOf(n) >= 0) {
+        installedName = n
+        installedVersion = info.versions[n] || ''
+        break
+      }
+    }
+    const upgrading = !!(installedName && version && compareVersions(version, installedVersion) > 0)
+    const rollbackOld = async () => {
+      if (!upgrading) return ''
+      const fail = '，恢复原版本 v' + (installedVersion || '?') + ' 也失败了，请在「设置 → 插件」中手动重新添加'
+      try {
+        const dir = artifactCacheDir()
+        const safeVer = String(installedVersion || '').replace(/[^0-9A-Za-z._-]+/g, '_')
+        const files = await fs.readdir(dir)
+        const hit = files.find((f) => f.startsWith('artifact-') && f.endsWith('-' + safeVer + '.tgz'))
+        if (!hit) return '，未找到旧版本 v' + (installedVersion || '?') + ' 的本地制品，请在「设置 → 插件」中手动重新添加'
+        const r2 = await pm.installBundle(path.join(dir, hit), { requestId: randomUUID(), expected: { name: installedName, version: installedVersion } })
+        if (r2 && (r2.application === 'applied' || r2.application === 'overridden' || r2.application === 'restart-required')) {
+          return '，已恢复原版本 v' + installedVersion
+        }
+        return fail
+      } catch {
+        return fail
+      }
+    }
+    if (upgrading) {
+      if (typeof pm.removeBundle !== 'function') {
+        return {
+          ok: false,
+          error: 'unsupported',
+          mode,
+          message: '当前 DSH 运行环境不支持自动更新（缺少 removeBundle），请在「设置 → 插件」中移除 v' + (installedVersion || '?') + ' 后重新安装',
+        }
+      }
+      let rr
+      try {
+        rr = await pm.removeBundle(installedName)
+      } catch (e) {
+        return { ok: false, error: 'remove_failed', mode, message: '更新失败：移除旧版本 v' + (installedVersion || '?') + ' 失败：' + errorDetail(e) }
+      }
+      if (!rr || (rr.application !== 'applied' && rr.application !== 'overridden')) {
+        return { ok: false, error: 'remove_failed', mode, message: '更新失败：' + changeErrorText('移除旧版本', rr) }
+      }
+    }
+    const installOpts = upgrading
+      ? { requestId: randomUUID(), expected: { name: installedName, version } }
+      : { requestId: randomUUID() }
     let result
     try {
-      result = await pm.installBundle(spec, { requestId: randomUUID() })
+      result = await pm.installBundle(spec, installOpts)
     } catch (e) {
+      const restoreNote = await rollbackOld()
       const ee = e && e.error
       if (ee && ee.code) {
         const code = String(ee.code)
@@ -652,7 +753,7 @@ export function apply(ctx, config = {}) {
           error: code,
           mode,
           version,
-          message: msg,
+          message: (upgrading ? '更新失败：' : '') + msg + restoreNote,
           details: fd.details,
           diagnostic: (ee && ee.diagnostic) || '',
         }
@@ -661,11 +762,15 @@ export function apply(ctx, config = {}) {
         ok: false,
         error: 'install_failed',
         mode,
-        message: '安装失败：' + ((e && e.message) || '未知错误'),
+        message: (upgrading ? '更新失败：' : '安装失败：') + ((e && e.message) || '未知错误') + restoreNote,
         details: [],
       }
     }
-    const out = summarizeInstall(result, { mode, version, spec })
+    const out = summarizeInstall(result, { mode, version, spec, upgraded: upgrading, from: installedVersion })
+    if (!out.ok && upgrading) {
+      const note = await rollbackOld()
+      if (note) out.message += note
+    }
     if (artifactError && mode === 'source') out.artifact_error = artifactError
     return out
   }
@@ -967,7 +1072,7 @@ export function apply(ctx, config = {}) {
 
     if (sub === '/installed' && method === 'GET') {
       const info = await profileInfo()
-      return sendJSON(res, 200, { installed: info.installed, profile: info.name, has_manager: info.hasManager })
+      return sendJSON(res, 200, { installed: info.installed, versions: info.versions, profile: info.name, has_manager: info.hasManager })
     }
 
     if (sub === '/self' && method === 'GET') {
